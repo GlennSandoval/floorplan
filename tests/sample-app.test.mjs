@@ -72,3 +72,10 @@ test('an update carries descriptions over to a renamed file', () => {
   assert.equal(files['shop-api/routes/notes.js'], undefined);
   assert.equal(readGraph(root).files.find((f) => f.p === 'shop-api/routes/feedback.js').name, 'Customer notes');
 });
+
+test('code refresh forwards explicit agent selection', () => {
+  for (const flags of [['--agent', 'omp'], ['--agent=codex']]) {
+    run('refresh.mjs', root, ...flags);
+    assert.equal(readGraph(root).meta.agent, flags.at(-1).replace('--agent=', ''));
+  }
+});

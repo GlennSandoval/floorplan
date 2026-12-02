@@ -2,7 +2,7 @@
 // Show the map to the user after a build or refresh. Reuses this map's server if it's running (open tabs
 // have already reloaded themselves), restarts it if serve.mjs changed, otherwise starts it in the
 // background and opens a browser tab. Prints the URL and how to stop it.
-// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex] [--model M] [--claude PATH] [--codex PATH]
+// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex|omp] [--model M] [--claude PATH] [--codex PATH] [--omp PATH]
 //                      [--editor NAME|LINK]   (the editor "Open in editor" opens, e.g. cursor or "zed://file/{path}:{line}")
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,9 +54,13 @@ let status = s?.pid && alive(s.pid) ? await api(s, '/api/status') : null;
 let restarted = false;
 const hadTabs = status?.tabs > 0;
 
-// a newer serve.mjs came with this build, or a different --editor was asked for: restart so the map gets it;
-// open tabs reconnect and reload
-if (status && (status.hash !== hash || (editor?.template && status.editor !== editor.template))) {
+const agentOptions = ['engine', 'model', 'claude', 'codex', 'omp'].map((k) => [
+  k, args[k] ? String(args[k]) : process.env['FLOORPLAN_' + k.toUpperCase()] ?? status?.agentOptions?.[k] ?? '',
+]);
+const changedAgent = status && agentOptions.some(([k, v]) => v !== (status.agentOptions?.[k] ?? ''));
+const chosenEditor = editor?.template || status?.editor;
+// New server code or explicit settings require a restart; open tabs reconnect on the same address.
+if (status && (status.hash !== hash || changedAgent || chosenEditor !== status.editor)) {
   try { process.kill(s.pid); } catch {}
   for (let i = 0; i < 20 && alive(s.pid); i++) await sleep(150);
   status = null;
@@ -64,15 +68,15 @@ if (status && (status.hash !== hash || (editor?.template && status.editor !== ed
 }
 
 if (!status) {
-  const pass = ['port', 'engine', 'model', 'claude', 'codex', 'editor'].flatMap((k) => (args[k] ? ['--' + k, String(args[k])] : []));
-  if (!args.port && s?.port) pass.push('--port', String(s.port)); // keep the address people have open
+  const pass = [...agentOptions, ['port', args.port || s?.port], ['editor', chosenEditor]]
+    .flatMap(([k, v]) => v ? ['--' + k, String(v)] : []);
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   const log = fs.openSync(path.join(dir, '.cache', 'server.log'), 'w');
   const prev = s?.pid;
   spawn(process.execPath, [serveFile, '--no-open', '--idle-exit', String(IDLE_MINUTES), ...pass], {
     cwd: root, detached: true, stdio: ['ignore', log, log], windowsHide: true,
   }).unref();
-  // finding the Claude Code or Codex CLI takes a few seconds before the server listens
+  // finding the agent CLI takes a few seconds before the server listens
   for (let i = 0; i < 100; i++) {
     await sleep(200);
     const n = readState();
@@ -96,6 +100,7 @@ console.log(`FLOORPLAN  ${s.url}  (${shown})`);
 const CLI = {
   claude: { name: 'the Claude Code CLI', docs: 'https://docs.claude.com/en/docs/claude-code' },
   codex: { name: 'Codex', docs: 'https://developers.openai.com/codex' },
+  omp: { name: 'omp', docs: 'https://github.com/can1357/oh-my-pi' },
 };
 console.log(health?.cli
   ? `ASK  works: questions run through ${cliLabel(health.engine, health.version)}${health.version ? ' (' + health.version + ')' : ''}`

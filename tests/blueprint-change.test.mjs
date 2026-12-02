@@ -17,20 +17,43 @@ after(async () => {
 });
 
 /** The sample blueprint, drawn, with its map server answering through the stand-in agent's `replies`. */
-async function served(replies, root) {
+async function served(replies, root, engine = 'claude') {
   if (!root) {
     root = makeProject({});
     fs.cpSync(FIXTURE, root, { recursive: true });
     run('plan.mjs', root);
-    run('build.mjs', root, '--no-claude-md', '--agent', 'claude');
+    run('build.mjs', root, '--no-claude-md', '--agent', engine);
   }
   roots.push(root);
   const changes = path.join(root, 'replies.json');
   writeJson(changes, replies);
   const log = path.join(root, 'fake.log');
+  const omp = path.join(root, 'fake-omp.mjs');
+  if (engine === 'omp') fs.writeFileSync(omp, `
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('omp test'); process.exit(0); }
+let input = '';
+process.stdin.on('data', d => { input += d; });
+process.stdin.on('end', () => {
+  const log = process.env.FAKE_LOG;
+  const n = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').length : 0;
+  fs.appendFileSync(log, JSON.stringify({ args, input }) + '\\n');
+  const replies = JSON.parse(fs.readFileSync(process.env.FAKE_CHANGES, 'utf8'));
+  const text = JSON.stringify(replies[Math.min(n, replies.length - 1)]);
+  const bytes = Buffer.from(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } }) + '\\n');
+  const target = bytes.indexOf(Buffer.from('owner’s card'));
+  const split = target < 0 ? bytes.findIndex((b) => b >= 0xc0) : target + Buffer.byteLength('owner');
+  if (split < 0) process.stdout.end(bytes);
+  else {
+    process.stdout.write(bytes.subarray(0, split + 1));
+    setTimeout(() => process.stdout.end(bytes.subarray(split + 1)), 30);
+  }
+});
+`);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const server = spawn(process.execPath, [path.join(root, 'floorplan', 'serve.mjs'), '--port', String(port), '--no-open'], {
-    cwd: root, env: { ...process.env, FLOORPLAN_NO_PROMPTS: '1', FLOORPLAN_ENGINE: '', FLOORPLAN_CLAUDE: FAKE, FAKE_LOG: log, FAKE_CHANGES: changes }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env: { ...process.env, OMPCODE: '', FLOORPLAN_AGENT: 'claude', FLOORPLAN_NO_PROMPTS: '1', FLOORPLAN_ENGINE: engine, FLOORPLAN_CLAUDE: FAKE, FLOORPLAN_OMP: omp, FAKE_LOG: log, FAKE_CHANGES: changes }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   servers.push(server);
   const base = await new Promise((resolve, reject) => {
@@ -41,13 +64,13 @@ async function served(replies, root) {
   });
   const page = JSON.parse(/window\.FLOORPLAN_SERVER=(\{.*?\});/.exec(await (await fetch(base + '/')).text())[1]);
   const token = page.token;
-  // the stand-in is Claude Code, which holds its answers to a schema, so the map offers Change
+  // Both engines offer Change; omp replies are validated by the server.
   assert.equal(page.change, true);
   const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'x-floorplan-token': token }, body: JSON.stringify(body || {}) });
   return {
     root,
     async change(question) {
-      const text = await (await post('/api/ask', { question, mode: 'change' })).text();
+      const text = await (await post('/api/ask', { question, mode: 'change', engine: page.engine })).text();
       return text.split('\n\n').filter(Boolean).map((b) => ({ event: /^event: (\w+)/.exec(b)[1], data: JSON.parse(/^data: (.*)$/m.exec(b)[1]) }));
     },
     undo: async () => (await post('/api/plan/undo')).json(),
@@ -118,6 +141,37 @@ test('a plan that fails the checks goes back to the agent once, with the problem
   assert.match(retry.input, /didn't pass the checks/);
   assert.match(retry.input, /"api\/src\/routes\/refund\.ts" is not one of the planned files/);
   assert.equal(retry.args[retry.args.indexOf('--resume') + 1], 'test-session');
+});
+
+test('omp retries an invalid change envelope and saves only the validated reply', async () => {
+  const invalid = { ...withRefunds(), changes: [{ ref: 'x', change: 'unexpected', note: 'bad' }] };
+  const s = await served([invalid, withRefunds()], undefined, 'omp');
+  const events = await s.change('also plan out refunds');
+  assert.equal(pick(events, 'answer')[0].title, 'Planned out refunds');
+  assert.ok(routeKeys(readGraph(s.root)).includes('POST /api/refunds'));
+  assert.equal(readJson(path.join(s.root, 'floorplan', 'plan.json')).files.find((f) => f.path === 'api/src/routes/refunds.ts').description, 'Refunds a cancelled walk to the owner’s card.');
+  const [first, retry] = s.calls();
+  assert.match(first.input, /floorplan\/graph\.json/);
+  assert.doesNotMatch(first.input, /node floorplan\/query\.mjs/);
+  assert.match(retry.input, /response\.changes\[0\]\.change must be one of/);
+  assert.match(retry.input, /Earlier in this conversation:/);
+  assert.ok(retry.input.includes(JSON.stringify(invalid)));
+  assert.equal(readGraph(s.root).meta.agent, 'omp', 'server-driven changes preserve the map agent');
+  assert.equal((await s.undo()).ok, true);
+  const restored = readGraph(s.root);
+  assert.equal(restored.meta.agent, 'omp', 'undo preserves the map agent');
+  assert.ok(!routeKeys(restored).includes('POST /api/refunds'));
+  await s.change('a separate request');
+  const third = s.calls()[2];
+  assert.doesNotMatch(third.input, /Earlier in this conversation:/);
+  assert.ok(!third.input.includes(JSON.stringify(invalid)));
+});
+
+test('omp malformed change replies leave the blueprint unchanged', async () => {
+  const s = await served([{ title: 'Incomplete' }], undefined, 'omp');
+  const events = await s.change('also plan out refunds');
+  assert.equal(pick(events, 'failure')[0].code, 'change_invalid');
+  assert.ok(!routeKeys(readGraph(s.root)).includes('POST /api/refunds'));
 });
 
 test('new files outside every part are sent back once, so the agent adds a glob', async () => {

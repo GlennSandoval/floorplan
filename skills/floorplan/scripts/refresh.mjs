@@ -4,7 +4,7 @@
 // (renames carried over, deleted entries removed, entries whose exports/routes changed flagged
 // with "review"), rebuilds, and reports exactly what is left for Claude to look at.
 //
-// usage: node refresh.mjs [root] [--from-code] [--json] [--unattended]
+// usage: node refresh.mjs [root] [--agent NAME] [--from-code] [--json] [--unattended]
 //
 // --json prints one JSON object (floorplan/refresh-result@1): the change counts, the build's own --json
 // result, and NEXT as items with stable codes. In unattended mode (FLOORPLAN_UNATTENDED=1 or --unattended)
@@ -36,7 +36,7 @@ const arch = readJsonFile(archFile);
 const node = process.execPath;
 function runBuild(...extra) {
   let out = '', ok = true;
-  try { out = execFileSync(node, [path.join(HERE, 'build.mjs'), root, ...extra, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }); }
+  try { out = execFileSync(node, [path.join(HERE, 'build.mjs'), root, ...extra, ...(args.agent ? ['--agent', String(args.agent)] : []), '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }); }
   catch (e) { out = String(e.stdout || ''); ok = false; }
   try { const result = JSON.parse(out); return { ok, result, text: result.report ?? '' }; }
   catch { return { ok: false, result: null, text: out }; }
@@ -52,7 +52,7 @@ if (old.meta?.blueprint && !args['from-code']) {
     if (args.json) await printJson({ schema: SCHEMA, ok: false, map: true, blueprint: true, errors: ['plan.mjs found problems in plan.json'], build: null, next: [{ code: 'fix_plan', text: 'Fix the problems in plan.json above, then run refresh.mjs again.' }], report: String(e.stdout || '') }, 1);
     process.stdout.write(String(e.stdout || '')); process.exit(1);
   }
-  const passed = process.argv.slice(2).filter((a) => a.startsWith('--') && a !== '--json');
+  const passed = process.argv.slice(2).filter((a) => a.startsWith('--') && a !== '--json' && a !== '--agent' && !a.startsWith('--agent='));
   const b = runBuild(...passed);
   if (args.json) await printJson({ schema: SCHEMA, ok: b.ok, map: true, blueprint: true, errors: b.ok ? [] : (b.result?.errors || ['build failed']), build: b.result, next: [{ code: 'blueprint', text: next }], report: planOut + '\n' + b.text }, b.ok ? 0 : 1);
   if (!b.ok) { process.stdout.write(b.text + '\n'); process.exit(1); }

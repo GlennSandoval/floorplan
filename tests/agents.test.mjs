@@ -1,9 +1,10 @@
-// Claude Code and Codex: the skill notices which one is running it, and the map remembers, so its
+// Claude Code, Codex and omp: the skill notices which one is running it, and the map remembers, so its
 // Ask bar and "Fix with …" prompts name the right one. Only Claude Code gets the CLAUDE.local.md note.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { lib, shopApp, run, readGraph, readJson, cleanup } from './helpers.mjs';
 
 const { detectAgent, cliLabel } = await lib('agent.mjs');
@@ -15,10 +16,21 @@ test('Codex is recognised by the variables it sets for every command', () => {
   assert.equal(detectAgent({}, { CLAUDECODE: '1' }), 'claude');
 });
 
+test('omp is recognised by its session marker, even inside another agent environment', () => {
+  assert.equal(detectAgent({}, { OMPCODE: '1' }), 'omp');
+  assert.equal(detectAgent({}, { OMPCODE: '1', CODEX_THREAD_ID: 'abc', CLAUDECODE: '1' }), 'omp');
+  assert.equal(detectAgent({}, { OMPCODE: '' }), 'claude');
+});
+
 test('--agent and FLOORPLAN_AGENT override the guess, and nonsense is ignored', () => {
   assert.equal(detectAgent({ agent: 'codex' }, {}), 'codex');
   assert.equal(detectAgent({ agent: 'Claude' }, { CODEX_THREAD_ID: 'abc' }), 'claude');
   assert.equal(detectAgent({}, { FLOORPLAN_AGENT: 'codex' }), 'codex');
+  assert.equal(detectAgent({ agent: 'OMP' }, { CODEX_THREAD_ID: 'abc' }), 'omp');
+  assert.equal(detectAgent({}, { FLOORPLAN_AGENT: 'omp' }), 'omp');
+  assert.equal(detectAgent({}, { OMPCODE: '1', FLOORPLAN_UNATTENDED: '1' }), 'none');
+  assert.equal(detectAgent({ agent: 'omp' }, { FLOORPLAN_UNATTENDED: '1' }), 'omp');
+  assert.equal(detectAgent({ agent: 'codex' }, { OMPCODE: '1' }), 'codex');
   assert.equal(detectAgent({ agent: 'gpt' }, { CODEX_THREAD_ID: 'abc' }), 'codex');
 });
 
@@ -33,6 +45,29 @@ test('a map built under Codex records it, and leaves the project notes alone', (
     assert.ok(!fs.existsSync(path.join(root, 'AGENTS.md')), 'no AGENTS.md');
   } finally { cleanup(root); }
 });
+test('a map built under omp records it, and leaves the project notes alone', () => {
+  const root = shopApp();
+  try {
+    run('scan.mjs', root);
+    const out = run('build.mjs', root, '--agent', 'omp', '--claude-md');
+    assert.equal(readGraph(root).meta.agent, 'omp');
+    assert.match(out, /AGENT {2}omp/);
+    const html = fs.readFileSync(path.join(root, 'floorplan', 'index.html'), 'utf8');
+    const start = html.indexOf('const AGENT_ID =');
+    const end = html.indexOf('const Cap =', start);
+    assert.ok(start >= 0 && end > start);
+    const label = (server) => vm.runInNewContext(html.slice(start, end) + '\nAGENT', {
+      window: { FLOORPLAN_SERVER: server }, G: { meta: { agent: 'omp' } },
+    });
+    assert.equal(label(null).name, 'omp');
+    assert.equal(label({ engine: 'omp' }).cli, 'omp');
+    assert.equal(label({ want: 'omp' }).app, 'omp');
+    assert.equal(label({ engine: 'codex', want: 'omp' }).name, 'Codex');
+    assert.ok(!fs.existsSync(path.join(root, 'CLAUDE.local.md')), 'no CLAUDE.local.md');
+    assert.ok(!fs.existsSync(path.join(root, 'AGENTS.md')), 'no AGENTS.md');
+  } finally { cleanup(root); }
+});
+
 
 test('a map built under Claude Code records it, and adds the CLAUDE.local.md note only when asked', () => {
   const root = shopApp();
@@ -79,9 +114,11 @@ test("open.mjs names the program that answers questions, even when another one a
   assert.equal(cliLabel('claude', '2.0.14 (Claude Code)'), 'the Claude Code CLI');
   assert.equal(cliLabel('claude', ''), 'the Claude Code CLI');
   assert.equal(cliLabel('codex', 'codex-cli 0.46.0'), 'Codex');
+  assert.equal(cliLabel('omp', 'omp v19.4.1'), 'omp');
   // a wrapper installed as `claude` says what it is in its --version
   assert.equal(cliLabel('claude', 'devin 3000.11.238'), 'devin, found as the claude command');
   assert.equal(cliLabel('codex', 'othertool v1.2.0'), 'othertool, found as the codex command');
+  assert.equal(cliLabel('omp', 'othertool v1.2.0'), 'othertool, found as the omp command');
   // text that isn't a program and its version leaves the usual name
   assert.equal(cliLabel('claude', 'unknown'), 'the Claude Code CLI');
 });

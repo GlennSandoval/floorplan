@@ -2,17 +2,41 @@
 
 Prefer to watch? The [walkthrough video](https://youtu.be/NTUUzC7L_NQ) covers installing Floorplan and touring a finished map.
 
-Floorplan works in **Claude Code** and in **Codex**. Making and using a map is the same in both; only installing differs. This guide shows Claude Code, and [Floorplan in Codex](codex.md) has the Codex steps.
+Floorplan works in **Claude Code**, **Codex** and **omp**. Making and using a
+map is the same in each; installation differs. This guide shows all three, and
+[Floorplan in Codex](codex.md) has more Codex details.
 
 ## What you need
 
-- **Claude Code** (the Code tab in the Claude desktop app, or the Claude Code CLI in a terminal), or **Codex** (the app or the CLI, signed in with ChatGPT).
+- **Claude Code** (the desktop app's Code tab or CLI), **Codex** (the app or CLI, signed in with ChatGPT), or **omp** with a configured model provider.
 - **[Node.js](https://nodejs.org) 18 or newer.** Floorplan's scripts run on it. Check with `node --version`.
 - **With Claude Code, recommended: the [Claude Code CLI](https://code.claude.com/docs/en/overview)**, even if you mainly use the desktop app. With it, the map's Ask bar can read your actual code when answering questions. Codex needs nothing extra: its app includes what the Ask bar uses.
 
 ## Install
 
 **In Codex**, open **Plugins → Add a marketplace**, enter `haydenschmitty/floorplan`, and install Floorplan. Details in [Floorplan in Codex](codex.md#install).
+
+### omp
+
+Clone the repository and link its complete skill directory into the shared
+skills directory. Keep the clone: the skill's scripts and assets run from it.
+
+```bash
+git clone https://github.com/haydenschmitty/floorplan.git "$HOME/.local/share/floorplan"
+mkdir -p "$HOME/.agents/skills"
+ln -s "$HOME/.local/share/floorplan/skills/floorplan" "$HOME/.agents/skills/floorplan"
+```
+
+Start a new omp session. To update, run:
+
+```bash
+git -C "$HOME/.local/share/floorplan" pull
+```
+
+Start another session after updating. To remove the skill, remove the
+`~/.agents/skills/floorplan` link and, if no longer needed, the clone.
+
+### Claude Code
 
 **In Claude Code**, run these once, in any terminal:
 
@@ -29,7 +53,7 @@ The first command adds this repository as a plugin source. The second installs F
 
 ## Make your first map
 
-1. **Open your project.** In the Claude desktop app's Code tab, choose your project's folder in the row under the prompt box before sending your first message. In the Codex app, open the project's folder. In a terminal, run `claude` or `codex` from the project folder.
+1. **Open your project.** In the Claude desktop app's Code tab, choose your project's folder in the row under the prompt box before sending your first message. In the Codex app, open the project's folder. In a terminal, run `claude`, `codex` or `omp` from the project folder.
 
    If your app is split across several repos (say `web/` and `api/` side by side), open the folder that contains them all. Floorplan maps them together and connects the requests between them.
 
@@ -37,12 +61,12 @@ The first command adds this repository as a plugin source. The second installs F
 
    > Make me a floorplan of this app.
 
-   In Claude Code you can also pick **floorplan** from the **/** menu, or type `/floorplan:floorplan`. In Codex, type `$floorplan`.
+   In Claude Code you can also pick **floorplan** from the **/** menu, or type `/floorplan:floorplan`. In Codex, type `$floorplan`. In omp, type `/skill:floorplan`.
 
 3. **Let it work.** This is what happens:
    - A scan lists every file, import, endpoint and web request. This takes seconds and costs no tokens.
-   - Claude or Codex reads your READMEs, setup files and entry points, then decides the main parts of your app and what each one is for.
-   - It writes a plain-English name and a one-line description for every file and endpoint. In Claude Code, projects with more than about 150 files are split across parallel helpers.
+   - The agent reads your READMEs, setup files and entry points, then decides the main parts of your app and what each one is for.
+   - It writes a plain-English name and a one-line description for every file and endpoint. For large projects, it can split the work across parallel helpers.
    - The map is built and checked: connections, Health issues and screens.
 
    A small app takes a few minutes, a large one longer. You may be asked to let it run Floorplan's scripts (`node …`); allow them. Codex also asks to start the map's server outside its sandbox, so the map keeps running and its Ask bar can reach Codex.
@@ -65,14 +89,14 @@ Everything above is about Floorplan's main job: mapping code that already exists
 
 > Here's my PRD. Make me a floorplan of what we'd need to build.
 
-You get a **blueprint**: the same map, with every part, file, endpoint and screen the app would need, how they connect, and the outside services they rely on. Its cards have dashed outlines so you can tell it's a plan. The reply names the stack Claude or Codex chose, what it assumed, and the questions your PRD leaves open.
+You get a **blueprint**: the same map, with every part, file, endpoint and screen the app would need, how they connect, and the outside services they rely on. Its cards have dashed outlines so you can tell it's a plan. The reply names the stack the agent chose, what it assumed, and the questions your PRD leaves open.
 
 On the map:
 - **Review** lists what the plan still has to decide, like endpoints anyone could use or open questions. **Resolve on the map** settles one: for a question, you just type your answer.
 - Switch the Ask bar to **Change** to shape the plan ("also plan out refunds"). The map redraws with what changed highlighted, and **Undo** puts it back.
-- Each part has **Build this with Claude** (or Codex), a ready request to build just that part.
+- Each part has **Build this with Claude**, **Codex** or **omp**, a ready request to build just that part.
 
-Once the code exists, ask Claude or Codex to "map the real code now", and the blueprint becomes a normal map. See [Blueprints](how-it-works.md#blueprints) for how it works.
+Once the code exists, ask your agent to "map the real code now", and the blueprint becomes a normal map. See [Blueprints](how-it-works.md#blueprints) for how it works.
 
 ## Open the map yourself
 
@@ -92,7 +116,8 @@ node floorplan/serve.mjs --stop
 
 ## Update the plugin
 
-For Codex, see [Update or remove it](codex.md#update-or-remove-it).
+For Codex, see [Update or remove it](codex.md#update-or-remove-it). For omp,
+see [omp installation](#omp).
 
 In Claude Code, plugins installed from GitHub don't update automatically unless you turn that on. To get the latest version:
 
@@ -108,4 +133,7 @@ Or turn on automatic updates: in a Claude Code session, run `/plugin`, open **Ma
 claude plugin uninstall floorplan@floorplan
 ```
 
-In Codex, see [Update or remove it](codex.md#update-or-remove-it). Then delete the `floorplan/` folder (and, if you used Claude Code, the Floorplan section of `CLAUDE.local.md`) from any project you used it in.
+In Codex, see [Update or remove it](codex.md#update-or-remove-it); in omp, see
+[omp installation](#omp). Then delete the `floorplan/` folder (and, if you used
+Claude Code, the Floorplan section of `CLAUDE.local.md`) from any project you
+used it in.

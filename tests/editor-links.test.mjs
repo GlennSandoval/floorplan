@@ -27,7 +27,7 @@ function built(editor) {
   const file = path.join(root, 'floorplan', 'architecture.json');
   if (editor !== undefined) writeJson(file, { ...readJson(file), editor });
   run('scan.mjs', root);
-  run('build.mjs', root, '--no-claude-md');
+  run('build.mjs', root, '--no-claude-md', '--agent', 'claude');
   return root;
 }
 
@@ -200,4 +200,30 @@ test('open.mjs names a bad --editor before starting anything', () => {
   const out = fails(() => execFileSync(process.execPath, [path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--editor=file:///{path}'], { encoding: 'utf8', stdio: 'pipe' }));
   assert.match(out, /--editor "file:\/\/\/\{path\}" starts with "file:"/);
   assert.ok(!fs.existsSync(path.join(root, 'floorplan', '.cache', 'server.json')), 'no server was started');
+});
+
+test('open.mjs can recover a running map server with a missing omp CLI', () => {
+  const root = built(undefined);
+  const missing = path.join(root, 'no-such-omp');
+  const cli = path.join(root, 'omp.mjs');
+  fs.writeFileSync(cli, 'console.log("omp v1.2.3");\n');
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (...args) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', ...args,
+  ], {
+    encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, FLOORPLAN_ENGINE: undefined, FLOORPLAN_OMP: undefined, FLOORPLAN_UNATTENDED: '' },
+  });
+  try {
+    assert.match(open('--engine', 'omp', '--omp', missing), /ASK  needs omp, which was not found;/);
+    const before = readJson(state);
+    assert.match(open('--omp', cli), /ASK  works: questions run through omp \(omp v1\.2\.3\)/);
+    const after = readJson(state);
+    assert.notEqual(after.pid, before.pid);
+    assert.equal(after.url, before.url);
+    assert.match(open('--omp', cli), /ASK  works: questions run through omp/);
+    assert.equal(readJson(state).pid, after.pid, 'unchanged options reuse the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
 });
