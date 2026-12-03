@@ -629,8 +629,11 @@ const AGENT = AGENT_ID === 'codex'
   : AGENT_ID === 'omp'
   ? { id: 'omp', name: 'omp', app: 'omp', cli: 'omp', docs: 'https://github.com/can1357/oh-my-pi',
       signIn: 'Run <code>omp login</code> in a terminal to sign in to a model provider, then ask again.' }
+  : AGENT_ID === 'pi'
+  ? { id: 'pi', name: 'Pi', app: 'Pi', cli: 'Pi', docs: 'https://pi.dev',
+      signIn: 'Open <code>pi</code> and use <code>/login</code> to sign in to a model provider, then ask again.' }
   : AGENT_ID === 'none'
-  ? { id: 'none', name: 'AI', app: 'your AI coding agent', cli: 'the Claude Code CLI, Codex or omp', docs: 'https://github.com/haydenschmitty/floorplan#install',
+  ? { id: 'none', name: 'AI', app: 'your AI coding agent', cli: 'the Claude Code CLI, Codex, omp or Pi', docs: 'https://github.com/haydenschmitty/floorplan#install',
       signIn: 'Sign in to it in a terminal, then ask again.' }
   : { id: 'claude', name: 'Claude', app: 'Claude Code', cli: 'the Claude Code CLI', docs: 'https://docs.claude.com/en/docs/claude-code/overview',
       signIn: 'Run <code>claude</code> in a terminal once to sign in, then ask again.' };
@@ -680,7 +683,7 @@ const store = (() => {
       try { return JSON.parse(localStorage.getItem('floorplan:' + k) ?? localStorage.getItem('show-code:' + k)) ?? d; } catch { return d; }
     },
     set(k, v) {
-      try { localStorage.setItem('floorplan:' + k, JSON.stringify(v)); mem.delete(k); } catch { persistent = false; mem.set(k, JSON.stringify(v)); }
+      try { localStorage.setItem('floorplan:' + k, JSON.stringify(v)); mem.delete(k); return true; } catch { persistent = false; mem.set(k, JSON.stringify(v)); return false; }
     },
     get persistent() { return persistent; },
   };
@@ -1867,9 +1870,11 @@ function renderFlowMenu() {
     ? `<div class="r custom" data-flow="${hk(f.id)}"><div class="rt"><b>${h(f.title)}<span class="yours">yours</span></b><span>${f.steps.length} steps${f.description ? ' · ' + h(f.description) : ''}</span></div><button class="del" data-del="${hk(f.id)}" title="Delete flow">${iconI('x')}</button></div>`
     : `<div class="r" data-flow="${hk(f.id)}"><b>${h(f.title)}</b><span>${f.steps.length} steps${f.description ? ' · ' + h(f.description) : ''}</span></div>`).join('')
     + (EXPORTED ? (G.flows.length ? '' : '<div class="r" style="cursor:default"><span>No flows in this copy.</span></div>') : (G.flows.length ? '<div class="mi-sep"></div>' : '')
+    + (legacyFlowList().length ? '<div class="r new" data-import><b>Import older browser flows…</b></div>' : '')
     + `<div class="r new" data-new>${iconI('spark')}<b>Request a new flow…</b></div>`);
   fm.querySelectorAll('[data-flow]').forEach((r) => r.onclick = () => { fm.classList.remove('open'); startFlow(r.dataset.flow); });
   fm.querySelectorAll('[data-del]').forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); deleteCustomFlow(b.dataset.del); });
+  const imp = fm.querySelector('[data-import]'); if (imp) imp.onclick = importLegacyFlows;
   const nf = fm.querySelector('[data-new]'); if (nf) nf.onclick = showFlowForm;
 }
 function showFlowForm() {
@@ -1886,10 +1891,49 @@ function showFlowForm() {
 
 // Custom flows persist next to the map when served (custom-flows.json, folded in by build.mjs),
 // otherwise in this browser. Steps are saved with stable refs so they survive rebuilds.
-const FLOWS_KEY = `flows:${G.project.name}`;
-const stableRef = (id) => id.startsWith('r:') ? `route:${routes[+id.slice(2)].m} ${routes[+id.slice(2)].p}` : id.startsWith('s:') ? `sym:${symOf(id).f.p}#${symOf(id).s[0]}` : id;
+// A name alone cannot identify a checkout, so older browser flows are imported
+// only when the user chooses the map they belong to.
+const flowScope = window.FLOORPLAN_SERVER?.mapDir
+  ? `dir:${window.FLOORPLAN_SERVER.mapDir}`
+  : window.FLOORPLAN_SERVER?.root
+    ? `root:${window.FLOORPLAN_SERVER.root}`
+    : G.meta.root
+      ? `root:${G.meta.root}`
+      : window.FLOORPLAN_SERVER
+        ? `session:${window.FLOORPLAN_SERVER.token}`
+        : `page:${location.href.split('#')[0]}`;
+const LEGACY_FLOWS_KEY = `flows:${G.project.name}`;
+const legacyFlowList = () => { const flows = store.get(LEGACY_FLOWS_KEY, []); return Array.isArray(flows) ? flows : []; };
+const flowKey = (kind) => `${kind}:${flowScope}`;
+const FLOWS_KEY = flowKey('flows'), DELETED_FLOWS_KEY = flowKey('deleted-flows'), HIDDEN_FLOWS_KEY = flowKey('hidden-flows');
+// Line numbers disambiguate otherwise identical routes, but unique handlers survive line changes.
+const routeParts = (r) => [r.m, r.p, r.f, r.h || null];
+const routeRef = (r) => 'route@' + JSON.stringify(routeParts(r));
+const stableRef = (id) => {
+  if (id.startsWith('r:')) {
+    const index = +id.slice(2), route = routes[index], ref = routeRef(route);
+    return routes.some((r, i) => i !== index && routeRef(r) === ref) ? 'route@' + JSON.stringify([...routeParts(route), route.l ?? null]) : ref;
+  }
+  return id.startsWith('s:') ? `sym:${symOf(id).f.p}#${symOf(id).s[0]}` : id;
+};
 function liveRef(ref) {
-  if (ref.startsWith('route:')) { const i = routes.findIndex((r) => `${r.m} ${r.p}` === ref.slice(6)); return i < 0 ? null : 'r:' + i; }
+  if (ref.startsWith('route@')) {
+    let parts;
+    try { parts = JSON.parse(ref.slice(6)); } catch { return null; }
+    if (!Array.isArray(parts) || (parts.length !== 4 && parts.length !== 5)) return null;
+    const base = 'route@' + JSON.stringify(parts.slice(0, 4));
+    let match = -1;
+    for (let i = 0; i < routes.length; i++) if (routeRef(routes[i]) === base && (parts.length === 4 || (routes[i].l ?? null) === parts[4])) {
+      if (match !== -1) return null;
+      match = i;
+    }
+    return match < 0 ? null : 'r:' + match;
+  }
+  if (ref.startsWith('route:')) {
+    const target = ref.slice(6);
+    for (let i = routes.length - 1; i >= 0; i--) if (`${routes[i].m} ${routes[i].p}` === target) return 'r:' + i;
+    return null;
+  }
   if (ref.startsWith('sym:')) { const p = ref.slice(4, ref.lastIndexOf('#')), nm = ref.slice(ref.lastIndexOf('#') + 1); const i = files.get(p)?.s?.findIndex((s) => s[0] === nm) ?? -1; return i < 0 ? null : `s:${p}#${i}`; }
   return Q.exists(ref) ? ref : null;
 }
@@ -1902,22 +1946,186 @@ function addFlow(stored) {
   G.flows.push(fl);
   return fl;
 }
-const serverApi = (method, body) => fetch('/api/flows', { method, headers: { 'content-type': 'application/json', 'x-floorplan-token': window.FLOORPLAN_SERVER.token }, ...(body ? { body: JSON.stringify(body) } : {}) }).then((r) => r.json());
+function importLegacyFlows() {
+  const legacy = legacyFlowList();
+  if (!legacy.length || !window.confirm(`Import older browser flows named for "${G.project.name}" into this map? They may belong to another checkout with the same name.`)) return;
+  const pending = store.get(FLOWS_KEY, []), remaining = [];
+  for (const stored of legacy) {
+    if (!stored || !Array.isArray(stored.steps)) { remaining.push(stored); continue; }
+    // Allocate a fresh ID so deleting an imported flow before sync cannot delete an unrelated server flow.
+    const imported = { ...stored, id: newFlowId(pending) };
+    if (!addFlow(imported)) { remaining.push(stored); continue; }
+    pending.push(imported);
+  }
+  const durable = store.set(FLOWS_KEY, pending) !== false;
+  if (durable) store.set(LEGACY_FLOWS_KEY, remaining);
+  refreshFlows();
+  syncCustomFlows();
+  if (!durable) toast('Browser storage is full, so the older flows were kept in their original location.');
+  else if (remaining.length) toast('Some older flows could not be imported because their steps are not in this map.');
+}
+const serverApi = async (method, body) => {
+  const r = await fetch('/api/flows', { method, headers: { 'content-type': 'application/json', 'x-floorplan-token': window.FLOORPLAN_SERVER.token }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  if (!r.ok) {
+    const error = new Error(`Flow request failed (${r.status})`);
+    error.status = r.status;
+    if (r.status === 409) {
+      const detail = await r.json().catch(() => ({}));
+      error.deleted = detail.deleted === true;
+      error.revision = typeof detail.revision === 'string' ? detail.revision : null;
+    }
+    throw error;
+  }
+  const data = await r.json();
+  if (!Array.isArray(data.flows) || (data.revision !== undefined && typeof data.revision !== 'string')) throw new Error('Invalid flow response');
+  return { flows: data.flows, revision: data.revision ?? null, compareFlows: data.compareFlows === true, matches: data.matches };
+};
+let flowIdCounter = 0, flowSyncing = false, flowSyncAgain = false, flowRetry;
+function newFlowId(extra = []) {
+  let id;
+  do { id = 'custom-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + (flowIdCounter++).toString(36); }
+  while (G.flows.some((f) => f.id === id) || store.get(FLOWS_KEY, []).some((f) => f.id === id) || extra.some((f) => f.id === id));
+  return id;
+}
+const sameStoredFlow = (a, b) => JSON.stringify([a.title, a.description, a.steps]) === JSON.stringify([b.title, b.description, b.steps]);
+function refreshFlows() {
+  // The first load starts before the rest of the viewer has finished initialising.
+  queueMicrotask(() => { if (!fm.querySelector('form.ff')) renderFlowMenu(); renderPanel(); });
+}
+function showCustomFlows(serverFlows) {
+  const deleted = new Set(store.get(DELETED_FLOWS_KEY, []));
+  // A built map can still contain an acknowledged deletion until it is rebuilt.
+  const hidden = new Set([...deleted, ...store.get(HIDDEN_FLOWS_KEY, [])]);
+  if (serverFlows) G.flows = G.flows.filter((f) => !f.custom);
+  else G.flows = G.flows.filter((f) => !f.custom || !hidden.has(f.id));
+  for (const f of serverFlows || []) if (!deleted.has(f.id)) addFlow(f);
+  for (const f of store.get(FLOWS_KEY, [])) if (!(serverFlows ? deleted : hidden).has(f.id)) addFlow(f);
+  refreshFlows();
+}
+function migrateRootFlows() {
+  const server = window.FLOORPLAN_SERVER;
+  if (!server?.mapDir || !server.root) return;
+  const oldKey = (kind) => `${kind}:root:${server.root}`;
+  const pending = store.get(oldKey('flows'), []);
+  const deleted = store.get(oldKey('deleted-flows'), []);
+  const hidden = store.get(oldKey('hidden-flows'), []);
+  if (!pending.length && !deleted.length && !hidden.length) return;
+  // Older servers used the embedded root, which could refer to another checkout or map.
+  if (!window.confirm('Move older browser flows and deletions named for this checkout to this map? They may belong to another checkout or map.')) return;
+  const merged = store.get(FLOWS_KEY, []);
+  for (const item of pending) {
+    const existing = merged.find((f) => f.id === item.id);
+    if (!existing) merged.push(item);
+    else if (!sameStoredFlow(existing, item) && !merged.some((f) => sameStoredFlow(f, item))) merged.push({ ...item, id: newFlowId(merged) });
+  }
+  for (const [kind, key, values] of [['flows', FLOWS_KEY, merged], ['deleted-flows', DELETED_FLOWS_KEY, [...new Set([...store.get(DELETED_FLOWS_KEY, []), ...deleted])]], ['hidden-flows', HIDDEN_FLOWS_KEY, [...new Set([...store.get(HIDDEN_FLOWS_KEY, []), ...hidden])]]]) {
+    if (store.set(key, values) !== false) store.set(oldKey(kind), []);
+  }
+}
+async function syncCustomFlows() {
+  if (!window.FLOORPLAN_SERVER) return;
+  if (flowSyncing) { flowSyncAgain = true; return; }
+  clearTimeout(flowRetry);
+  flowSyncing = true;
+  try {
+    do {
+      flowSyncAgain = false;
+      let { flows, revision, compareFlows } = await serverApi('GET');
+      const compared = compareFlows ? store.get(FLOWS_KEY, []).filter((pending) => flows.some((f) => f.id === pending.id)) : [];
+      let matches = new Set();
+      if (compared.length) {
+        // Masked text cannot establish equality, even when it looks identical.
+        const result = await serverApi('POST', { compare: compared.map(({ id, title, description, steps }) => ({ id, title, description, steps })) });
+        if (!Array.isArray(result.matches) || !result.matches.every((id) => typeof id === 'string')) throw new Error('Invalid flow comparison');
+        ({ flows, revision } = result);
+        matches = new Set(result.matches);
+      }
+      const matchesExisting = (pending) => {
+        const existing = flows.find((f) => f.id === pending.id);
+        return !!existing && (compareFlows
+          ? matches.has(pending.id) && compared.some((f) => f.id === pending.id && sameStoredFlow(f, pending))
+          : sameStoredFlow(existing, pending));
+      };
+      // If an id belongs to a different server flow, keep both rather than
+      // replacing either one.
+      for (const pending of store.get(FLOWS_KEY, [])) {
+        const existing = flows.find((f) => f.id === pending.id);
+        if (!existing || matchesExisting(pending)) continue;
+        const replacement = { ...pending, id: newFlowId(flows) };
+        const live = G.flows.find((f) => f.custom && f.id === pending.id && sameStoredFlow(toStored(f), pending));
+        if (live) live.id = replacement.id;
+        store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).map((f) => f.id === pending.id ? replacement : f));
+      }
+      const pendingDeletes = new Set(store.get(DELETED_FLOWS_KEY, []));
+      store.set(HIDDEN_FLOWS_KEY, store.get(HIDDEN_FLOWS_KEY, []).filter((id) => pendingDeletes.has(id) || !flows.some((f) => f.id === id)));
+      showCustomFlows(flows);
+      for (const id of store.get(DELETED_FLOWS_KEY, [])) {
+        if (!store.get(DELETED_FLOWS_KEY, []).includes(id)) continue;
+        ({ flows, revision } = await serverApi('DELETE', { id }));
+        store.set(DELETED_FLOWS_KEY, store.get(DELETED_FLOWS_KEY, []).filter((x) => x !== id));
+        showCustomFlows(flows);
+        flowSyncAgain = true;
+      }
+      if (flowSyncAgain) continue;
+      for (const pending of store.get(FLOWS_KEY, [])) {
+        const currentPending = store.get(FLOWS_KEY, []).find((f) => f.id === pending.id && sameStoredFlow(f, pending));
+        if (!currentPending) continue;
+        let wrote = false;
+        if (!matchesExisting(currentPending)) {
+          // Persist the base revision before sending so retries after a lost response still detect an intervening deletion.
+          let sendRevision = currentPending.baseRevision ?? revision;
+          if (sendRevision && !currentPending.baseRevision) {
+            store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).map((f) => f.id === currentPending.id && sameStoredFlow(f, currentPending) ? { ...f, baseRevision: sendRevision } : f));
+          }
+          const payload = { id: currentPending.id, title: currentPending.title, description: currentPending.description, steps: currentPending.steps };
+          try { ({ flows, revision } = await serverApi('POST', { flow: payload, ...(sendRevision ? { revision: sendRevision } : {}) })); wrote = true; }
+          catch (error) {
+            if (error.status !== 409) throw error;
+            if (error.deleted) {
+              store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).filter((f) => f.id !== currentPending.id || !sameStoredFlow(f, currentPending)));
+              store.set(HIDDEN_FLOWS_KEY, [...new Set([...store.get(HIDDEN_FLOWS_KEY, []), currentPending.id])]);
+            } else if (error.revision) {
+              store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).map((f) => f.id === currentPending.id && sameStoredFlow(f, currentPending) ? { ...f, baseRevision: error.revision } : f));
+            }
+            flowSyncAgain = true;
+            break;
+          }
+        }
+        store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).filter((f) => f.id !== currentPending.id || !sameStoredFlow(f, currentPending)));
+        showCustomFlows(flows);
+        // A write can return a newer snapshot; recheck other occupied IDs
+        // rather than relying on comparisons made against the old snapshot.
+        if (wrote && store.get(FLOWS_KEY, []).length) { flowSyncAgain = true; break; }
+      }
+    } while (flowSyncAgain);
+  } catch {
+    // Keep pending writes and tombstones until the server acknowledges them.
+    flowRetry = setTimeout(syncCustomFlows, 5000);
+  } finally {
+    flowSyncing = false;
+  }
+}
 async function saveCustomFlow(fl) {
-  if (window.FLOORPLAN_SERVER) { try { await serverApi('POST', { flow: toStored(fl) }); return; } catch {} }
-  store.set(FLOWS_KEY, [...store.get(FLOWS_KEY, []).filter((x) => x.id !== fl.id), toStored(fl)]);
+  store.set(DELETED_FLOWS_KEY, store.get(DELETED_FLOWS_KEY, []).filter((id) => id !== fl.id));
+  store.set(HIDDEN_FLOWS_KEY, store.get(HIDDEN_FLOWS_KEY, []).filter((id) => id !== fl.id));
+  const durable = store.set(FLOWS_KEY, [...store.get(FLOWS_KEY, []).filter((x) => x.id !== fl.id), toStored(fl)]) !== false;
+  refreshFlows();
+  syncCustomFlows();
+  if (!durable) throw new Error('Browser storage could not save this flow. It will be retried while this page remains open.');
 }
 async function deleteCustomFlow(id) {
   G.flows = G.flows.filter((x) => x.id !== id);
   if (state.flow?.f.id === id) stopFlow();
-  if (window.FLOORPLAN_SERVER) { try { await serverApi('DELETE', { id }); } catch {} }
   store.set(FLOWS_KEY, store.get(FLOWS_KEY, []).filter((x) => x.id !== id));
-  renderFlowMenu();
+  store.set(DELETED_FLOWS_KEY, [...new Set([...store.get(DELETED_FLOWS_KEY, []), id])]);
+  store.set(HIDDEN_FLOWS_KEY, [...new Set([...store.get(HIDDEN_FLOWS_KEY, []), id])]);
+  refreshFlows();
+  syncCustomFlows();
 }
-async function loadCustomFlows() {
-  for (const s of store.get(FLOWS_KEY, [])) addFlow(s);
-  if (window.FLOORPLAN_SERVER) { try { for (const s of (await serverApi('GET')).flows || []) addFlow(s); } catch {} }
-  renderFlowMenu();
+function loadCustomFlows() {
+  migrateRootFlows();
+  showCustomFlows();
+  syncCustomFlows();
 }
 
 // Served by serve.mjs: reload in place when the map is rebuilt (the view lives in the URL hash). If the
@@ -1951,7 +2159,7 @@ async function requestFlow(prompt) {
     const raw = askState.engine === 'cli' ? await askViaCli(prompt, progress, 'flow') : await askViaApp(prompt, progress, 'flow');
     const steps = (raw.steps || []).map((s) => ({ ref: String(s.id || ''), note: String(s.note || '') })).filter((s) => Q.exists(s.ref));
     if (steps.length < 2) throw { code: 'flow_empty', message: `${AGENT.name} couldn't find enough connected steps for that. Try naming where it starts or ends.` };
-    const fl = { id: 'custom-' + Date.now().toString(36), title: String(raw.title || prompt).slice(0, 80), description: String(raw.description || ''), steps, custom: true };
+    const fl = { id: newFlowId(), title: String(raw.title || prompt).slice(0, 80), description: String(raw.description || ''), steps, custom: true };
     G.flows.push(fl);
     await saveCustomFlow(fl);
     renderFlowMenu();
@@ -2021,7 +2229,7 @@ const askInput = $('#ask-input'), askSend = $('#ask-send'), sheet = $('#ask-shee
 const DOCS = 'https://docs.claude.com/en/docs/claude-code/overview'; // the Claude app's tip: install the CLI
 const WARNINGS = {
   no_engine: `Asking needs <b>${AGENT.cli}</b>. From the codebase root run <code>node floorplan/serve.mjs</code>${AGENT.id === 'claude' ? ', or open this map in the Claude app' : ''}.`,
-  cli_missing: `Requires <b>${AGENT.cli}</b> installed to work. <a href="${AGENT.docs}" target="_blank" rel="noopener">Install it</a>, then restart <code>serve.mjs</code>.`,
+  cli_missing: window.FLOORPLAN_SERVER?.error ? h(window.FLOORPLAN_SERVER.error) : `Requires <b>${AGENT.cli}</b> installed to work. <a href="${AGENT.docs}" target="_blank" rel="noopener">Install it</a>, then restart <code>serve.mjs</code>.`,
   not_logged_in: `${Cap(AGENT.cli)} isn't signed in. ${AGENT.signIn}`,
   app_unavailable: `Claude isn't available for this map in this view.`,
   not_granted: `Claude access was declined for this map. Reload the page to be asked again.`,
@@ -2471,6 +2679,7 @@ window.Floorplan = Object.freeze({
   // navigation
   go, reveal, select, open, up, fit, render: (o) => render({ keepTransform: true, ...o }), refreshPanel: () => renderPanel(),
   showBoard, playFlow, startFlow, stopFlow: () => { if (state.flow) stopFlow(); },
+  pendingFlowChanges: () => ({ pendingFlows: store.get(FLOWS_KEY, []), deletedFlowIds: store.get(DELETED_FLOWS_KEY, []) }),
   freeArea: () => freeArea(),
   closeMenus: () => { closeMenu(); fm.classList.remove('open'); legendEl.classList.remove('open'); },
   // asking

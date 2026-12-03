@@ -2,11 +2,13 @@
 // Show the map to the user after a build or refresh. Reuses this map's server if it's running (open tabs
 // have already reloaded themselves), restarts it if serve.mjs changed, otherwise starts it in the
 // background and opens a browser tab. Prints the URL and how to stop it.
-// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex|omp] [--model M] [--claude PATH] [--codex PATH] [--omp PATH]
+// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex|omp|pi] [--model M] [--claude PATH] [--codex PATH] [--omp PATH] [--pi PATH]
 //                      [--editor NAME|LINK]   (the editor "Open in editor" opens, e.g. cursor or "zed://file/{path}:{line}")
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { parseArgs, mapDir, unattendedMode, readJsonFile } from './lib/common.mjs';
 import { editorTemplate } from '../assets/page-safety.mjs';
@@ -47,17 +49,59 @@ function openBrowser(u) {
   const [cmd, a] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', u]] : process.platform === 'darwin' ? ['open', [u]] : ['xdg-open', [u]];
   try { spawn(cmd, a, { stdio: 'ignore', detached: true, windowsHide: true }).unref(); return true; } catch { return false; }
 }
-const hash = crypto.createHash('sha1').update(fs.readFileSync(serveFile)).digest('hex').slice(0, 12);
+const serverLibDir = path.join(dir, 'server-lib');
+let hash;
+if (fs.existsSync(serverLibDir)) {
+  const runtimeFiles = ['serve.mjs', 'page-safety.mjs', ...fs.readdirSync(serverLibDir)
+    .filter((name) => name.endsWith('.mjs')).map((name) => `server-lib/${name}`)].sort();
+  const runtimeHash = crypto.createHash('sha1');
+  for (const name of runtimeFiles) runtimeHash.update(name).update('\0').update(fs.readFileSync(path.join(dir, name))).update('\0');
+  hash = runtimeHash.digest('hex').slice(0, 12);
+} else {
+  hash = crypto.createHash('sha1').update(fs.readFileSync(serveFile)).digest('hex').slice(0, 12);
+}
+let piProfile = process.env.PI_CODING_AGENT_DIR || '';
+if (piProfile) {
+  if (process.platform === 'win32' && !piProfile.includes('\\')) {
+    piProfile = piProfile.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i,
+      (_, drive, suffix = '') => `${drive.toUpperCase()}:\\${suffix.replaceAll('/', '\\')}`);
+  }
+  if (piProfile === '~' || piProfile.startsWith('~/') || (process.platform === 'win32' && piProfile.startsWith('~\\'))) {
+    piProfile = path.join(os.homedir(), piProfile.slice(2));
+  }
+  if (/^file:\/\//.test(piProfile)) {
+    try { piProfile = fileURLToPath(piProfile); } catch { piProfile = null; }
+  }
+  if (piProfile !== null) {
+    piProfile = path.resolve(piProfile);
+    // Resolve existing ancestors so symlinked working directories compare consistently,
+    // including profiles that have not been created yet.
+    let ancestor = piProfile;
+    while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+    piProfile = path.join(fs.realpathSync(ancestor), path.relative(ancestor, piProfile));
+  } else {
+    // Keep invalid Pi configuration intact; another engine can still use the map.
+    piProfile = process.env.PI_CODING_AGENT_DIR;
+  }
+}
 
 let s = readState();
 let status = s?.pid && alive(s.pid) ? await api(s, '/api/status') : null;
 let restarted = false;
 const hadTabs = status?.tabs > 0;
 
-const agentOptions = ['engine', 'model', 'claude', 'codex', 'omp'].map((k) => [
+const agentOptions = ['engine', 'model', 'claude', 'codex', 'omp', 'pi'].map((k) => [
   k, args[k] ? String(args[k]) : process.env['FLOORPLAN_' + k.toUpperCase()] ?? status?.agentOptions?.[k] ?? '',
 ]);
-const changedAgent = status && agentOptions.some(([k, v]) => v !== (status.agentOptions?.[k] ?? ''));
+// Older generated servers silently ignore an unknown engine and can fall back to another provider.
+// The Pi-aware server reports its profile in status, which also identifies its generated runtime.
+if (agentOptions.find(([k]) => k === 'engine')[1] === 'pi'
+    && !fs.readFileSync(serveFile, 'utf8').includes('piProfileEnv')) {
+  console.error('✗ This map was built with a server that does not support Pi. Rebuild the map with the current build.mjs, then open it again.');
+  process.exit(1);
+}
+const changedAgent = status && (agentOptions.some(([k, v]) => v !== (status.agentOptions?.[k] ?? ''))
+  || piProfile !== (status.piProfileEnv || ''));
 const chosenEditor = editor?.template || status?.editor;
 // New server code or explicit settings require a restart; open tabs reconnect on the same address.
 if (status && (status.hash !== hash || changedAgent || chosenEditor !== status.editor)) {
@@ -75,6 +119,7 @@ if (!status) {
   const prev = s?.pid;
   spawn(process.execPath, [serveFile, '--no-open', '--idle-exit', String(IDLE_MINUTES), ...pass], {
     cwd: root, detached: true, stdio: ['ignore', log, log], windowsHide: true,
+    env: { ...process.env, ...(piProfile ? { PI_CODING_AGENT_DIR: piProfile } : {}) },
   }).unref();
   // finding the agent CLI takes a few seconds before the server listens
   for (let i = 0; i < 100; i++) {
@@ -100,9 +145,10 @@ console.log(`FLOORPLAN  ${s.url}  (${shown})`);
 const CLI = {
   claude: { name: 'the Claude Code CLI', docs: 'https://docs.claude.com/en/docs/claude-code' },
   codex: { name: 'Codex', docs: 'https://developers.openai.com/codex' },
+  pi: { name: 'Pi', docs: 'https://pi.dev' },
   omp: { name: 'omp', docs: 'https://github.com/can1357/oh-my-pi' },
 };
 console.log(health?.cli
   ? `ASK  works: questions run through ${cliLabel(health.engine, health.version)}${health.version ? ' (' + health.version + ')' : ''}`
-  : `ASK  needs ${(CLI[health?.want] || CLI.claude).name}, which was not found; the map itself works (${(CLI[health?.want] || CLI.claude).docs})`);
+  : health?.error ? `ASK  ${health.error}` : `ASK  needs ${(CLI[health?.want] || CLI.claude).name}, which was not found; the map itself works (${(CLI[health?.want] || CLI.claude).docs})`);
 console.log(`SERVER  runs in the background, updates open tabs when the map is rebuilt, and stops ${IDLE_MINUTES / 60} hours after the last tab closes. Stop it now: node ${rel}/serve.mjs --stop`);

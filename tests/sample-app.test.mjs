@@ -79,3 +79,46 @@ test('code refresh forwards explicit agent selection', () => {
     assert.equal(readGraph(root).meta.agent, flags.at(-1).replace('--agent=', ''));
   }
 });
+
+test('custom flow route references keep the selected handler across rebuilds', () => {
+  const project = shopApp();
+  try {
+    run('scan.mjs', project);
+    const scanFile = path.join(project, 'floorplan', '.cache', 'scan.json');
+    const scan = readJson(scanFile);
+    const first = { ...scan.routes[0], handler: 'firstHandler' };
+    scan.routes[0] = first;
+    const other = { ...first, handler: 'anotherHandler' };
+    const anonymous = { ...first, handler: null, line: 100 };
+    const anonymousOther = { ...anonymous, line: 200 };
+    scan.routes.push(other, anonymous, anonymousOther);
+    writeJson(scanFile, scan);
+    const qualified = (r) => 'route@' + JSON.stringify([r.method, r.path, r.file, r.handler || null]);
+    writeJson(path.join(project, 'floorplan', 'custom-flows.json'), { flows: [
+      { id: 'selected', title: 'Selected', steps: [{ ref: qualified(first) }, { ref: qualified(other) }] },
+      { id: 'legacy', title: 'Legacy', steps: [{ ref: `route:${first.method} ${first.path}` }, { ref: 'n:web' }] },
+      { id: 'removed', title: 'Removed', steps: [{ ref: qualified({ ...first, handler: 'missing' }) }, { ref: 'n:web' }, { ref: 'n:api' }] },
+      { id: 'anonymous', title: 'Anonymous', steps: [{ ref: 'route@' + JSON.stringify([anonymous.method, anonymous.path, anonymous.file, null, 100]) }, { ref: 'n:web' }, { ref: 'n:api' }] },
+    ] });
+    run('build.mjs', project, '--no-claude-md');
+    let graph = readGraph(project);
+    let indices = [first, other].map((r) => graph.routes.findIndex((x) => x.f === r.file && x.m === r.method && x.p === r.path && x.h === (r.handler || null)));
+    assert.ok(indices.every((i) => i >= 0));
+    assert.deepEqual(graph.flows.find((f) => f.id === 'selected').steps.map((s) => s.ref), indices.map((i) => `r:${i}`));
+    assert.equal(graph.flows.find((f) => f.id === 'legacy').steps[0].ref, `r:${graph.routes.length - 1}`);
+    assert.deepEqual(graph.flows.find((f) => f.id === 'removed').steps.map((s) => s.ref), ['n:web', 'n:api']);
+    assert.equal(graph.routes[+graph.flows.find((f) => f.id === 'anonymous').steps[0].ref.slice(2)].l, 100);
+    scan.routes.reverse();
+    writeJson(scanFile, scan);
+    run('build.mjs', project, '--no-claude-md');
+    graph = readGraph(project);
+    indices = [first, other].map((r) => graph.routes.findIndex((x) => x.f === r.file && x.m === r.method && x.p === r.path && x.h === (r.handler || null)));
+    assert.deepEqual(graph.flows.find((f) => f.id === 'selected').steps.map((s) => s.ref), indices.map((i) => `r:${i}`));
+    assert.equal(graph.routes[+graph.flows.find((f) => f.id === 'anonymous').steps[0].ref.slice(2)].l, 100);
+    anonymous.line = 101;
+    writeJson(scanFile, scan);
+    run('build.mjs', project, '--no-claude-md');
+    graph = readGraph(project);
+    assert.deepEqual(graph.flows.find((f) => f.id === 'anonymous').steps.map((s) => s.ref), ['n:web', 'n:api']);
+  } finally { cleanup(project); }
+});

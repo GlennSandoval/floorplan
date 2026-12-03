@@ -1,6 +1,6 @@
 # How it works
 
-Floorplan splits the work between scripts and the AI you run it in, Claude Code, Codex or omp. The scripts do everything mechanical: finding files, parsing code, matching requests to endpoints, laying out the map. They're plain Node.js with no dependencies, and they cost no tokens. The AI does what only a reader of the code can: deciding what the parts of your app *are*, and explaining them plainly.
+Floorplan splits the work between scripts and the AI you run it in: Claude Code, Codex, omp or Pi. The scripts do everything mechanical: finding files, parsing code, matching requests to endpoints, laying out the map. They're plain Node.js with no dependencies, and they cost no tokens. The AI does what only a reader of the code can: deciding what the parts of your app *are*, and explaining them plainly.
 
 ```mermaid
 flowchart TD
@@ -118,7 +118,7 @@ Updating a blueprint redraws it from `plan.json`. Once the code exists, `refresh
 
 ## Without an agent session
 
-The same pipeline runs without Claude Code, Codex or omp: in CI, in a script, or from your own tooling, with any model that can read files and return JSON. `skills/floorplan/workflow.json` describes each step as data (which script to run, which job needs a model, what it's given and what it must answer), every script can report its result as JSON, and unattended mode keeps Floorplan to its own folder. See [Running Floorplan without an agent session](unattended.md).
+The same pipeline runs without an agent session: in CI, in a script, or from your own tooling, with any model that can read files and return JSON. `skills/floorplan/workflow.json` describes each step as data (which script to run, which job needs a model, what it's given and what it must answer), every script can report its result as JSON, and unattended mode keeps Floorplan to its own folder. See [Running Floorplan without an agent session](unattended.md).
 
 ## Asking questions
 
@@ -127,6 +127,16 @@ The map's server answers each question with the AI on your computer, in your pro
 - **Claude Code:** it runs `claude -p` with read-only tools only: reading and searching files, and `floorplan/query.mjs`, which looks things up in the map. It starts without any of your MCP servers (`--strict-mcp-config` with an empty list), since answers never use them and their tool descriptions alone can make a question too long, and it’s told not to read the map’s own generated files.
 - **Codex:** it runs `codex exec` in Codex's read-only sandbox, with the same lookups. These runs aren't saved to your Codex history, so a follow-up brings the last few questions and answers along. Codex has no option that leaves out only its MCP servers, so the ones you set up for Codex are loaded too; if questions fail as too long, turn off the ones you don't need (`enabled = false` in `~/.codex/config.toml`).
 - **omp:** it runs `omp` in print mode with only read, grep and glob tools. It disables extensions, MCP, skills, rules, context files and session saving. This limits available tools, but is not an operating-system sandbox: reads can access files and URLs available to the user. Follow-up questions carry recent conversation in the server's memory. For blueprint changes, the server validates the returned JSON before checking and saving the plan; omp does not enforce the response schema itself.
+
+- **Pi:** it runs a Node-based Pi installation in JSON mode with only read,
+  grep and ls. Pi 1.7 or newer and ripgrep are required. Native binaries and
+  arbitrary shell wrappers cannot enforce the search safety guard. Pi can search
+  map items, links and saved
+  flows without a shell. Flows saved or deleted in the map are reflected in
+  search without a rebuild. Pi starts outside the project so its startup
+  migrations do not change project files. No Pi session is saved; the server
+  carries recent answers in memory and validates JSON replies before use.
+  The read-only tools are not an operating-system sandbox.
 
 It uses whichever made the map, and another installed agent if that one isn't installed. Either way it answers with text plus the cards to show, so answers can cite real code.
 

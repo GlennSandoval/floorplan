@@ -70,7 +70,9 @@ test('requests under any other host name are refused, page included (DNS rebindi
 test('API calls with the token from the map itself work', async () => {
   const r = await api('/api/flows', { headers: { 'x-floorplan-token': token } });
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { flows: [] });
+  const data = await r.json();
+  assert.deepEqual(data.flows, []);
+  assert.match(data.revision, /^0:[a-f0-9]{64}$/);
 });
 
 test('files outside the map folder are never served', async () => {

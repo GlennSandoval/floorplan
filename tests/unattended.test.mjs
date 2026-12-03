@@ -448,6 +448,9 @@ test('unattended mode writes nothing outside floorplan/, even with an old Floorp
     assert.equal(b.code, 0);
     assert.match(b.json.notes.claudeLocalMd, /left alone/);
     assert.ok(b.json.wrote.every((f) => f.startsWith('floorplan/')), b.json.wrote.join(', '));
+    const helpers = fs.readdirSync(path.join(p, 'floorplan', 'server-lib')).filter((name) => name.endsWith('.mjs'));
+    assert.ok(helpers.length);
+    for (const name of helpers) assert.ok(b.json.wrote.includes(`floorplan/server-lib/${name}`), name);
     assert.equal(unattended('describe.mjs', p).code, 0);
     assert.equal(unattended('recent.mjs', p).code, 0);
     // --unattended on the command line reaches the build that refresh runs

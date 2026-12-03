@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { SKILL, shopApp, run, readGraph, readJson, writeJson, cleanup } from './helpers.mjs';
 
@@ -223,6 +224,156 @@ test('open.mjs can recover a running map server with a missing omp CLI', () => {
     assert.equal(after.url, before.url);
     assert.match(open('--omp', cli), /ASK  works: questions run through omp/);
     assert.equal(readJson(state).pid, after.pid, 'unchanged options reuse the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs restarts the server when the Pi profile changes', () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (profile) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'pi', '--pi', path.join(root, 'missing-pi'),
+  ], {
+    encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: profile },
+  });
+  try {
+    open(path.join(root, 'profile-one'));
+    const first = readJson(state);
+    open(path.join(root, 'profile-two'));
+    const second = readJson(state);
+    assert.notEqual(second.pid, first.pid);
+    open(path.join(root, 'profile-two'));
+    assert.equal(readJson(state).pid, second.pid);
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs resolves relative Pi profiles from the invoking directory and reuses equivalent paths', () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (cwd, profile) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'pi', '--pi', path.join(root, 'missing-pi'),
+  ], { cwd, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: profile } });
+  const firstDir = path.join(root, 'shop-api'), secondDir = path.join(root, 'shop-web');
+  try {
+    open(firstDir, 'profile');
+    const first = readJson(state);
+    open(secondDir, 'profile');
+    const second = readJson(state);
+    assert.notEqual(second.pid, first.pid, 'the same relative path names different profiles');
+    open(firstDir, path.join(secondDir, 'profile'));
+    assert.equal(readJson(state).pid, second.pid, 'an equivalent absolute profile reuses the server');
+    open(firstDir, pathToFileURL(path.join(secondDir, 'profile')).href);
+    assert.equal(readJson(state).pid, second.pid, 'a file URL for the same profile reuses the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs treats file: relative Pi profiles as literal paths', { skip: process.platform === 'win32' }, () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const cwd = path.join(root, 'shop-api');
+  const open = (profile) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'pi', '--pi', path.join(root, 'missing-pi'),
+  ], { cwd, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: profile } });
+  try {
+    open('file:%');
+    const first = readJson(state);
+    open(path.join(cwd, 'file:%'));
+    assert.equal(readJson(state).pid, first.pid, 'literal path and its absolute equivalent reuse the server');
+    open('file:relative');
+    assert.notEqual(readJson(state).pid, first.pid, 'a different literal profile restarts the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs opens and reuses a non-Pi server with malformed Pi profile configuration', () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (profile) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'claude', '--claude', path.join(root, 'missing-claude'),
+  ], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: profile } });
+  try {
+    assert.match(open('file:///%'), /FLOORPLAN/);
+    const first = readJson(state);
+    open('file:///%');
+    assert.equal(readJson(state).pid, first.pid, 'unchanged malformed configuration reuses the server');
+    open('file:///%zz');
+    assert.notEqual(readJson(state).pid, first.pid, 'changed malformed configuration restarts the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs restarts when a server runtime helper changes', () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = () => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'pi', '--pi', path.join(root, 'missing-pi'),
+  ], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: '' } });
+  try {
+    open();
+    let previous = readJson(state);
+    for (const helper of ['page-safety.mjs', 'server-lib/health.mjs']) {
+      fs.appendFileSync(path.join(root, 'floorplan', helper), '\n// changed runtime helper\n');
+      open();
+      const next = readJson(state);
+      assert.notEqual(next.pid, previous.pid, helper);
+      open();
+      assert.equal(readJson(state).pid, next.pid, 'unchanged runtime is reused');
+      previous = next;
+    }
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs still opens a legacy map built before server-lib existed', () => {
+  const root = built(undefined);
+  const dir = path.join(root, 'floorplan');
+  fs.rmSync(path.join(dir, 'server-lib'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(dir, 'serve.mjs'), `import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const hash = crypto.createHash('sha1').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex').slice(0, 12);
+const token = 'legacy';
+const stateFile = path.join(here, '.cache', 'server.json');
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  if (req.url === '/api/status') return res.end(JSON.stringify({ tabs: 0, pid: process.pid, hash, root: path.resolve(here, '..'), editor: null, agentOptions: {} }));
+  res.end(JSON.stringify({ cli: false, engine: null, want: 'claude', version: null }));
+});
+server.listen(0, '127.0.0.1', () => {
+  const { port } = server.address();
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port, url: 'http://127.0.0.1:' + port, token, hash }));
+});
+`);
+  const state = path.join(dir, '.cache', 'server.json');
+  const open = (args = [], env = {}) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', ...args,
+  ], { encoding: 'utf8', stdio: 'pipe', env: {
+    ...process.env, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: '', FLOORPLAN_ENGINE: '', ...env,
+  } });
+  for (const [args, env] of [[['--engine', 'pi'], {}], [[], { FLOORPLAN_ENGINE: 'pi' }]]) {
+    assert.match(fails(() => open(args, env)), /does not support Pi.*Rebuild.*build\.mjs/);
+    assert.ok(!fs.existsSync(state), 'an incompatible server is not started');
+  }
+  try {
+    assert.match(open(), /^FLOORPLAN  http:\/\/127\.0\.0\.1:/m);
+    const first = readJson(state);
+    assert.match(fails(() => open(['--engine', 'pi'])), /does not support Pi.*Rebuild.*build\.mjs/);
+    assert.equal(readJson(state).pid, first.pid, 'a refused Pi selection leaves the existing server running');
+    open();
+    assert.equal(readJson(state).pid, first.pid, 'legacy map server is reused when serve.mjs is unchanged');
   } finally {
     if (fs.existsSync(state)) process.kill(readJson(state).pid);
   }

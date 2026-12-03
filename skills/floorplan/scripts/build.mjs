@@ -311,15 +311,23 @@ flows.forEach((fl, i) => {
   const steps = fl.steps.map((s, j) => ({ ref: resolveEndpoint(s?.node, `${where}.steps[${j}].node`), note: s?.note || '' }));
   outFlows.push({ id: fl.id, title: fl.title, description: fl.description || '', steps });
 });
-// Flows people requested from the map (saved by serve.mjs). Steps use stable refs —
-// "route:METHOD /path" and "sym:<file>#<name>" — so they survive rebuilds; stale steps are dropped.
+// Flows people requested from the map (saved by serve.mjs). Qualified route refs identify
+// the file and handler as well as method and path; legacy method/path refs remain readable.
 const customFile = path.join(outDir, 'custom-flows.json');
 if (fs.existsSync(customFile)) {
   let custom = [];
   try { custom = readJsonFile(customFile).flows || []; } catch (e) { warn(`custom-flows.json is not valid JSON: ${e.message}`); }
   const routeAt = new Map(routesIn.map((r, i) => [routeKey(r), i]));
+  const qualifiedRouteAt = new Map();
+  const addQualifiedRoute = (key, i) => qualifiedRouteAt.set(key, qualifiedRouteAt.has(key) ? null : i);
+  routesIn.forEach((r, i) => {
+    const parts = [r.method, r.path, r.file, r.handler || null];
+    addQualifiedRoute('route@' + JSON.stringify(parts), i);
+    addQualifiedRoute('route@' + JSON.stringify([...parts, r.line ?? null]), i);
+  });
   const resolveStep = (ref) => {
     if (typeof ref !== 'string') return null;
+    if (ref.startsWith('route@')) { const i = qualifiedRouteAt.get(ref); return i == null ? null : `r:${i}`; }
     if (ref.startsWith('route:')) { const i = routeAt.get(ref.slice(6)); return i == null ? null : `r:${i}`; }
     if (ref.startsWith('sym:')) {
       const [p, name] = [ref.slice(4, ref.lastIndexOf('#')), ref.slice(ref.lastIndexOf('#') + 1)];
@@ -662,6 +670,13 @@ for (const name of ['serve.mjs', 'page-safety.mjs']) {
   fs.rmSync(path.join(outDir, name), { force: true });
   fs.writeFileSync(path.join(outDir, name), bytes);
 }
+// The server uses the same masking implementation as the build, even when the skill is unavailable.
+const serverLib = path.join(outDir, 'server-lib');
+fs.mkdirSync(serverLib, { recursive: true });
+const serverLibNames = ['health.mjs', 'health-csharp.mjs', 'common.mjs', 'extract.mjs', 'route-tables.mjs', 'resolve.mjs'];
+for (const name of serverLibNames) {
+  fs.writeFileSync(path.join(serverLib, name), fs.readFileSync(path.join(HERE, 'lib', name)));
+}
 // a blueprint can be changed from the map: serve.mjs redraws it with this skill's plan.mjs and build.mjs
 if (scan.blueprint) { fs.mkdirSync(path.join(outDir, '.cache'), { recursive: true }); fs.writeFileSync(path.join(outDir, '.cache', 'skill.json'), JSON.stringify({ dir: SKILL_DIR })); }
 // the logo and tab icon are inlined so the map stays one self-contained file
@@ -688,6 +703,7 @@ report.push(graph.recent
 // Only Claude Code gets a CLAUDE.local.md note; other agents and unattended maps leave it alone.
 if (agent === 'codex') report.push('AGENT  Codex: questions on the map run through Codex');
 if (agent === 'omp') report.push('AGENT  omp: questions on the map run through omp');
+if (agent === 'pi') report.push('AGENT  Pi: questions on the map run through Pi');
 if (agent === 'none') report.push("AGENT  none: made without an agent session, so the map's prompts don't name one");
 let claudeNote = null;
 if (scan.blueprint) report.push('BLUEPRINT  planned, not built yet: drawn from floorplan/plan.json');
@@ -714,6 +730,7 @@ else {
       path.join(outDir, '.gitignore'), path.join(outDir, 'graph.json'), path.join(outDir, 'index.html'),
       ...(args.artifact ? [path.join(outDir, 'artifact.html')] : []),
       path.join(outDir, 'query.mjs'), path.join(outDir, 'serve.mjs'), path.join(outDir, 'page-safety.mjs'),
+      ...serverLibNames.map((name) => path.join(serverLib, name)),
       ...(scan.blueprint ? [path.join(outDir, '.cache', 'skill.json')] : []),
     ].map(relPath),
     report: report.join('\n'),

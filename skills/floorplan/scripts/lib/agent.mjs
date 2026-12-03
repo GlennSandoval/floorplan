@@ -1,4 +1,4 @@
-// Which coding agent is running the skill: Claude Code, Codex or omp. The map records it, so its Ask bar and
+// Which coding agent is running the skill: Claude Code, Codex, omp or Pi. The map records it, so its Ask bar and
 // "Fix with …" prompts name the right one, and serve.mjs answers through the same CLI.
 // --agent <name> (or FLOORPLAN_AGENT) decides; otherwise each agent is recognised by the variables it sets
 // for every command it runs, and anything else is taken to be Claude Code. Adding an agent is an entry here.
@@ -10,6 +10,7 @@ const DETECT = {
   claude: () => false, // the default
   omp: (env) => !!env.OMPCODE,
   codex: (env) => !!(env.CODEX_THREAD_ID || env.CODEX_SESSION_ID),
+  pi: (env) => env.PI_CODING_AGENT === 'true', // inherited by child processes, so prefer a Codex session marker
   none: () => false, // only when asked for, or in unattended mode
 };
 export const AGENTS = Object.keys(DETECT);
@@ -21,7 +22,7 @@ export function detectAgent(args = {}, env = process.env) {
   return AGENTS.find((a) => DETECT[a](env)) || 'claude';
 }
 
-const CLI_NAMES = { claude: 'the Claude Code CLI', codex: 'Codex', omp: 'omp' };
+const CLI_NAMES = { claude: 'the Claude Code CLI', codex: 'Codex', omp: 'omp', pi: 'Pi' };
 /**
  * What the CLI answering the map's questions is called, for open.mjs: its usual name, or, when its --version
  * names another program (a wrapper installed under the same command, `devin 3000.11.238` answering to
@@ -31,7 +32,7 @@ export function cliLabel(engine, version = '') {
   const usual = CLI_NAMES[engine] || CLI_NAMES.claude;
   const v = String(version || '').trim();
   const named = /^([A-Za-z][\w.-]{0,40})\s+v?\d/.exec(v)?.[1];
-  const command = engine === 'codex' || engine === 'omp' ? engine : 'claude';
+  const command = Object.hasOwn(CLI_NAMES, engine) ? engine : 'claude';
   if (!named || new RegExp(command, 'i').test(v)) return usual;
   return `${named}, found as the ${command} command`;
 }

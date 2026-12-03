@@ -7,13 +7,14 @@ For what the plugin itself can and can't do on your computer (no hooks, MCP serv
 | Part | Where it runs | What it sends |
 |---|---|---|
 | Scan, build, updates | your computer (Node.js) | nothing |
-| Writing names and descriptions | Claude, Codex or omp, through your session | the files it reads, the same as any other task you give it |
+| Writing names and descriptions | Claude, Codex, omp or Pi, through your session | the files it reads, the same as any other task you give it |
 | The map | your browser | nothing. Its layout engine and fonts are bundled into the file, so it works offline |
 | The map's server (`serve.mjs`) | your computer, listening on `127.0.0.1` only | nothing on its own |
 | Asking questions (Claude Code CLI) | a `claude -p` session on your computer, with your account | your question, and the files Claude chooses to read |
 | Asking questions (Codex) | a `codex exec` run on your computer, with your ChatGPT sign-in, not saved to your Codex history | your question, and the files Codex chooses to read |
 | Asking questions (omp) | an `omp` print-mode run on your computer, using your configured model provider, without saving a session | your question, and the files or URLs omp reads |
-| Changing a blueprint from the map | the same as asking questions, with Claude Code, Codex or omp; the map's server then writes only the plan's files in `floorplan/` | your request, and the files the AI chooses to read |
+| Asking questions (Pi) | a `pi` JSON-mode run on your computer, using your configured model provider, without saving a session | your question and the map and source files Pi reads |
+| Changing a blueprint from the map | the same as asking questions, with Claude Code, Codex, omp or Pi; the map's server then writes only the plan's files in `floorplan/` | your request, and the files the AI chooses to read |
 | Asking questions (Claude app) | your claude.ai account | the map (names, descriptions, structure), never your source code. Claude asks before publishing it there |
 | Exporting a copy | your computer: the map's server writes one HTML file | nothing. You decide who gets the file. It holds the map, plus Health or recent work only if you tick them, and never your folder path, git remotes or source code |
 | Floorplan Cloud waitlist (only if you sign up) | the map's server, to Floorplan's waitlist service | the email you typed or chose, and "just me" or "with my team". See [below](#floorplan-cloud-waitlist) |
@@ -29,6 +30,7 @@ The layout engine ([elkjs](https://github.com/kieler/elkjs) 0.9.3, EPL-2.0) and 
 - It answers only to `127.0.0.1` and `localhost` at its own port, so a website that points its own domain at your computer (DNS rebinding) can't load the map or its token.
 - Questions run Claude with **read-only** tools: reading files, searching, and the map's own lookup script. It can't edit files or run other commands.
 - With Codex, questions run in Codex's **read-only** sandbox: it can read and search, but not write files.
+- With Pi, questions use only read, grep and ls. Pi starts outside the project to avoid project-local startup migrations; the server disables extensions, MCP, skills, prompt templates, context files and project-local configuration. This is not an OS sandbox: the tools can read files the user can access.
 - With omp, questions use only the read, grep and glob tools, with extensions, MCP, skills, rules and context files disabled. This is not an OS sandbox: reads can access files and URLs available to the user.
 - On a blueprint (a map planned from a PRD), **Change** requests run the same read-only way. The agent replies with the updated plan, and the server itself writes only `floorplan/plan.json`, `floorplan/architecture.json` and `floorplan/recent-work.json`, after checking them, keeping the old copies for Undo.
 - It stops by itself two hours after the last tab closes, and `node floorplan/serve.mjs --stop` stops it immediately.

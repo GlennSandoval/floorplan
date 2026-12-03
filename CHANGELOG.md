@@ -6,6 +6,16 @@
   refresh maps, ask questions, trace flows and change blueprints. Ask uses
   omp's read-only tools; this is not an operating-system sandbox.
 
+- **Requested flows keep their selected endpoints:** flows now distinguish
+  handlers that share an address, and exports respect flows deleted in another
+  tab.
+
+- **Requested flows survive interrupted saves and server upgrades:** pending
+  flows stay with their checkout, concurrent saves no longer overwrite one
+  another during lock recovery, and exports avoid duplicate pending flows.
+- **Pi searches use a verified ripgrep:** Ask requires a Node-based Pi
+  installation so its search safety guard can be enforced.
+
 ## 0.11.0 (2026-11-16)
 
 - **Serverless Framework endpoints are on the map:** a backend whose endpoints are declared in `serverless.yml` rather than in code showed none, so the website's requests to it weren't connected and Health skipped its sign-in check. Endpoints now come from each function's `http` and `httpApi` events (`path` and `method`, `any` and `*`, and the short `http: GET /orders` form) in `serverless.yml`, `serverless-*.yml` and `serverless_*.yml`, including function lists split across files included with `${file(./functions.yml)}`. Each endpoint sits in the file its `handler:` names (`src/orders.create` is `create` in `src/orders.ts`), followed through a file that re-exports it, or into another file's function when the handler only passes the request on to it (`(event) => withEvent(event, options, orders.create)`). Health counts an `authorizer`, `private: true` (an API key) or a sign-in check handed to the wrapper as protecting an endpoint, and still reads the handler for a check of its own. CloudFormation tags (`!Ref`, `!GetAtt`, `!Sub`), `${opt:…}` and `${self:…}` variables and anchors are read without trouble, and the scan summary lists schedules, queues, streams and other background functions for a worker node. Sample configs in test folders add no endpoints. Reported and fixed by @ShehanEk in #131 and #132.

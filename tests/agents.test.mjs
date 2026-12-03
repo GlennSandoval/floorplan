@@ -22,6 +22,17 @@ test('omp is recognised by its session marker, even inside another agent environ
   assert.equal(detectAgent({}, { OMPCODE: '' }), 'claude');
 });
 
+test('Pi is recognised by its session marker and can be selected explicitly', () => {
+  assert.equal(detectAgent({}, { PI_CODING_AGENT: 'true' }), 'pi');
+  const nested = { PI_CODING_AGENT: 'true', CODEX_THREAD_ID: 'abc' };
+  assert.equal(detectAgent({}, nested), 'codex');
+  assert.equal(detectAgent({ agent: 'pi' }, nested), 'pi');
+  assert.equal(detectAgent({}, { PI_CODING_AGENT: 'false' }), 'claude');
+  assert.equal(detectAgent({}, { PI_CODING_AGENT: 'true', FLOORPLAN_UNATTENDED: '1' }), 'none');
+  assert.equal(detectAgent({ agent: 'PI' }, {}), 'pi');
+  assert.equal(cliLabel('pi', '1.7.0'), 'Pi');
+});
+
 test('--agent and FLOORPLAN_AGENT override the guess, and nonsense is ignored', () => {
   assert.equal(detectAgent({ agent: 'codex' }, {}), 'codex');
   assert.equal(detectAgent({ agent: 'Claude' }, { CODEX_THREAD_ID: 'abc' }), 'claude');
@@ -45,24 +56,24 @@ test('a map built under Codex records it, and leaves the project notes alone', (
     assert.ok(!fs.existsSync(path.join(root, 'AGENTS.md')), 'no AGENTS.md');
   } finally { cleanup(root); }
 });
-test('a map built under omp records it, and leaves the project notes alone', () => {
+for (const [id, name] of [['omp', 'omp'], ['pi', 'Pi']]) test(`a map built under ${name} records it, and leaves the project notes alone`, () => {
   const root = shopApp();
   try {
     run('scan.mjs', root);
-    const out = run('build.mjs', root, '--agent', 'omp', '--claude-md');
-    assert.equal(readGraph(root).meta.agent, 'omp');
-    assert.match(out, /AGENT {2}omp/);
+    const out = run('build.mjs', root, '--agent', id, '--claude-md');
+    assert.equal(readGraph(root).meta.agent, id);
+    assert.match(out, new RegExp(`AGENT {2}${name}`));
     const html = fs.readFileSync(path.join(root, 'floorplan', 'index.html'), 'utf8');
     const start = html.indexOf('const AGENT_ID =');
     const end = html.indexOf('const Cap =', start);
     assert.ok(start >= 0 && end > start);
     const label = (server) => vm.runInNewContext(html.slice(start, end) + '\nAGENT', {
-      window: { FLOORPLAN_SERVER: server }, G: { meta: { agent: 'omp' } },
+      window: { FLOORPLAN_SERVER: server }, G: { meta: { agent: id } },
     });
-    assert.equal(label(null).name, 'omp');
-    assert.equal(label({ engine: 'omp' }).cli, 'omp');
-    assert.equal(label({ want: 'omp' }).app, 'omp');
-    assert.equal(label({ engine: 'codex', want: 'omp' }).name, 'Codex');
+    assert.equal(label(null).name, name);
+    assert.equal(label({ engine: id }).cli, name);
+    assert.equal(label({ want: id }).app, name);
+    assert.equal(label({ engine: 'codex', want: id }).name, 'Codex');
     assert.ok(!fs.existsSync(path.join(root, 'CLAUDE.local.md')), 'no CLAUDE.local.md');
     assert.ok(!fs.existsSync(path.join(root, 'AGENTS.md')), 'no AGENTS.md');
   } finally { cleanup(root); }

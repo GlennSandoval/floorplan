@@ -105,6 +105,11 @@ Guided walkthroughs of the app's main jobs, like "Checkout" or "Sign up". A flow
 
 **Request a new flow** lets you describe one in plain words ("how does a refund get back to the customer's card?"), and Claude or Codex traces it through the code. Flows you request are saved with the map.
 
+If **Import older browser flows…** appears, you can import flows saved by an
+older map into this checkout. Check that they belong here: another checkout
+with the same project name may have saved them. Flows whose steps cannot be
+found remain in browser storage.
+
 ### Filters
 - **Show connections:** turn kinds of lines on or off (Uses, Web requests, Background jobs and so on).
 - **Show technical detail:** switch to developer terms (Imports, HTTP, Queues), and show each file's exports.
