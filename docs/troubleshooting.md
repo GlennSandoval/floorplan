@@ -39,6 +39,23 @@ bundle path (`dist/cli.js`), or a Windows npm shim, needs Bun on `PATH`.
 To call the skill by name in a new omp session, use `/skill:floorplan`; see
 [installation](getting-started.md#omp) if it is not discovered.
 
+### OpenCode: Ask cannot find the CLI or model
+
+Make sure `opencode --version` reports 2.4.4 or newer and the SQLite CLI
+(`sqlite3`) is on your PATH. Use `/connect` in OpenCode to sign in, and see
+the [OpenCode setup](getting-started.md#opencode) for selecting an executable
+or model explicitly. Ask uses a private temporary database snapshot; OAuth
+credential refreshes there do not update the original OpenCode database, so
+you may need to reauthenticate. If an older map ignores the OpenCode setting,
+first refresh it with the current skill, then restart its server as described
+in the setup instructions. Ask uses user-level model configuration; if your
+model depends on `opencode.json(c)` inside the project, configure it in your
+global OpenCode settings too.
+If Ask reports legacy credentials, open OpenCode normally to migrate them.
+If it reports a Console OAuth connection, select an OpenCode model or use a
+Console API key to retain organisation policies with another provider.
+
+
 ### Ask says the answering agent changed
 
 Reload the map before asking again. This prevents a question from going to a
@@ -71,7 +88,7 @@ Ask Claude or Codex to "update the floorplan". If a tab was already open, it rel
 Maps made before version 0.1.3 load their layout engine from the internet, so check your connection or any content blocker, or ask Claude to "update the floorplan". Newer maps have everything built in and work offline.
 
 ### The Ask bar has no Change switch
-**Change** appears only on a [blueprint](getting-started.md#plan-something-you-havent-built-yet), opened through its server (`node floorplan/serve.mjs`) with the Claude Code CLI, Codex, omp or Pi available. A map of real code doesn't have it: ask your agent to change the code, then update the floorplan.
+**Change** appears only on a [blueprint](getting-started.md#plan-something-you-havent-built-yet), opened through its server (`node floorplan/serve.mjs`) with a supported CLI available. A map of real code doesn't have it: ask your agent to change the code, then update the floorplan.
 
 ### A change to a blueprint failed, or I don't like it
 If the updated plan doesn't pass Floorplan's checks after a second try, nothing is saved and the map stays as it was; try asking more specifically. If a change went through but isn't what you wanted, press **Undo** in its summary, or ask for another change. The previous versions are kept in `floorplan/.cache/history/`.

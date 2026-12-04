@@ -1,6 +1,6 @@
 # How it works
 
-Floorplan splits the work between scripts and the AI you run it in: Claude Code, Codex, omp or Pi. The scripts do everything mechanical: finding files, parsing code, matching requests to endpoints, laying out the map. They're plain Node.js with no dependencies, and they cost no tokens. The AI does what only a reader of the code can: deciding what the parts of your app *are*, and explaining them plainly.
+Floorplan splits the work between scripts and the AI you run it in: Claude Code, Codex, omp, Pi or OpenCode. The scripts do everything mechanical: finding files, parsing code, matching requests to endpoints, laying out the map. They're plain Node.js with no dependencies, and they cost no tokens. The AI does what only a reader of the code can: deciding what the parts of your app *are*, and explaining them plainly.
 
 ```mermaid
 flowchart TD
@@ -112,7 +112,7 @@ Everything above is how Floorplan maps existing code, its main job. A blueprint 
 - Health becomes a **design review** of the plan: endpoints anyone could use to change data, endpoints with no decision on who may use them, open questions, and pieces nothing connects to;
 - every part has a **Build this with** action for the agent: a request to build that part as planned, listing its files, endpoints and what it relies on;
 - Ask answers from the plan and the PRD, since there's no code to read;
-- the Ask bar's **Change** switch takes requests like "also plan out refunds": the agent returns the updated plan, the map's server checks it with `plan.mjs` and `build.mjs` (sending problems back once), saves it and redraws the map with the changes highlighted, and **Undo** puts the previous plan back. Each design review item's **Resolve on the map** fills in that request for you: an open question just needs your answer. The agent stays read-only: only the server writes, and only `plan.json`, `architecture.json` and `recent-work.json`.
+  the Ask bar's **Change** switch takes requests like "also plan out refunds": the agent returns the updated plan, the map's server checks it with `plan.mjs` and `build.mjs` (sending problems back once), saves it and redraws the map with the changes highlighted, and **Undo** puts the previous plan back. Each design review item's **Resolve on the map** fills in that request for you: an open question just needs your answer. The server accepts changes only to `plan.json`, `architecture.json` and `recent-work.json`; its scripts also regenerate the scan cache, graph, page and server support files. For OpenCode, higher-priority configuration or Console policies can override its read-only restrictions; see [Asking questions](#asking-questions).
 
 Updating a blueprint redraws it from `plan.json`. Once the code exists, `refresh.mjs --from-code` maps the real code instead, and `plan.json` stays.
 
@@ -137,6 +137,22 @@ The map's server answers each question with the AI on your computer, in your pro
   migrations do not change project files. No Pi session is saved; the server
   carries recent answers in memory and validates JSON replies before use.
   The read-only tools are not an operating-system sandbox.
+
+- **OpenCode:** it uses `opencode run --standalone` with saved automations
+  disabled, read access, and denies search tools, shell commands and edits. It
+  browses the map index through reads, which can be slower or incomplete for
+  large maps. Higher-priority OpenCode configuration or Console policies can
+  override these restrictions; this is not an OS sandbox. Floorplan carries
+  recent answers in memory and checks the returned JSON against its schema.
+  Ask requires the SQLite CLI to create a private temporary database snapshot
+  without saved automations or sessions. A separate data directory prevents
+  importing legacy credentials; migrate those by opening OpenCode normally
+  first. With stored OAuth or external credentials, set `--model provider/model`
+  when the default is ambiguous. A Console OAuth connection requires an OpenCode
+  model; Console API keys can enforce policies with another provider. Provider
+  IDs must match their credential integration. OAuth refreshes in the copy do
+  not propagate to the original OpenCode database, so you may need to
+  reauthenticate in OpenCode.
 
 It uses whichever made the map, and another installed agent if that one isn't installed. Either way it answers with text plus the cards to show, so answers can cite real code.
 

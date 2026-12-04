@@ -55,7 +55,7 @@ test('screens call endpoints, and files reach outside services and the database'
 });
 
 test('blueprint builds report that files are planned under each coding agent', async (t) => {
-  for (const agent of ['codex', 'claude', 'omp']) {
+  for (const agent of ['codex', 'claude', 'omp', 'opencode']) {
     await t.test(agent, () => {
       const r = makeProject({});
       try {
@@ -66,6 +66,7 @@ test('blueprint builds report that files are planned under each coding agent', a
         assert.match(output, /BLUEPRINT {2}planned, not built yet/);
         if (agent === 'codex') assert.match(output, /AGENT {2}Codex/);
         if (agent === 'omp') assert.match(output, /AGENT {2}omp/);
+        if (agent === 'opencode') assert.match(output, /AGENT {2}OpenCode/);
         assert.doesNotMatch(output, /CLAUDE\.LOCAL\.MD/);
         assert.ok(!fs.existsSync(path.join(r, 'CLAUDE.local.md')), 'blueprints do not add project notes');
       } finally { cleanup(r); }
@@ -74,7 +75,7 @@ test('blueprint builds report that files are planned under each coding agent', a
 });
 
 test('blueprint refresh forwards explicit agent selection', () => {
-  for (const flags of [['--agent', 'omp'], ['--agent=codex']]) {
+  for (const flags of [['--agent', 'omp'], ['--agent=codex'], ['--agent', 'opencode'], ['--agent=opencode']]) {
     run('refresh.mjs', root, ...flags);
     assert.equal(readGraph(root).meta.agent, flags.at(-1).replace('--agent=', ''));
   }

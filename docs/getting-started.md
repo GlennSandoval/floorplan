@@ -2,19 +2,64 @@
 
 Prefer to watch? The [walkthrough video](https://youtu.be/NTUUzC7L_NQ) covers installing Floorplan and touring a finished map.
 
-Floorplan works in **Claude Code**, **Codex**, **omp** and **Pi**. Making and
-using a map is the same in each; installation differs. This guide shows all four, and
+Floorplan works in **Claude Code**, **Codex**, **omp**, **Pi** and **OpenCode**.
+Making and using a map is the same in each; installation differs.
 [Floorplan in Codex](codex.md) has more Codex details.
 
 ## What you need
 
-- **Claude Code** (the desktop app's Code tab or CLI), **Codex** (the app or CLI, signed in with ChatGPT), or **omp** or **Pi** with a configured model provider.
+- A supported coding agent with a configured account or model provider.
 - **[Node.js](https://nodejs.org) 18 or newer.** Floorplan's scripts run on it. Check with `node --version`.
 - **With Claude Code, recommended: the [Claude Code CLI](https://code.claude.com/docs/en/overview)**, even if you mainly use the desktop app. With it, the map's Ask bar can read your actual code when answering questions. Codex needs nothing extra: its app includes what the Ask bar uses.
 
 ## Install
 
 **In Codex**, open **Plugins → Add a marketplace**, enter `haydenschmitty/floorplan`, and install Floorplan. Details in [Floorplan in Codex](codex.md#install).
+
+### OpenCode
+
+Install [OpenCode](https://opencode.ai/docs/) (2.4.4 or newer for Ask) and
+the SQLite CLI (`sqlite3`) on your PATH for Ask. Clone Floorplan and link its
+complete skill directory into the shared `.agents/skills` directory. If you
+already linked it there for omp, reuse it.
+
+
+On macOS or Linux:
+
+```bash
+git clone https://github.com/haydenschmitty/floorplan.git "$HOME/.local/share/floorplan"
+mkdir -p "$HOME/.agents/skills"
+ln -s "$HOME/.local/share/floorplan/skills/floorplan" "$HOME/.agents/skills/floorplan"
+```
+
+On Windows PowerShell, create a junction. This works without enabling Developer
+Mode or configuring Git Bash symlink handling:
+
+```powershell
+git clone https://github.com/haydenschmitty/floorplan.git "$HOME/.local/share/floorplan"
+New-Item -ItemType Directory -Force "$HOME/.agents/skills" | Out-Null
+New-Item -ItemType Junction -Path "$HOME/.agents/skills/floorplan" -Target "$HOME/.local/share/floorplan/skills/floorplan"
+```
+
+In OpenCode, use `/connect` to configure a model provider and ask “Use
+@floorplan to map this app.” To update the skill, run
+`git -C "$HOME/.local/share/floorplan" pull`. To remove it, delete the
+`~/.agents/skills/floorplan` link or junction (`rm` on macOS or Linux; in
+PowerShell, run `cmd /c rmdir "$HOME\.agents\skills\floorplan"`). The clone
+holds the scripts and assets, so keep it while the skill is installed.
+
+If this project already has a map created by an older Floorplan version,
+first update the skill and ask OpenCode `@floorplan refresh this map`. This
+rebuilds the generated server with the current version. If the server cannot
+find `opencode`, or you want to select it explicitly, stop the map server and
+start it with the new settings from your project:
+
+```bash
+node floorplan/serve.mjs --stop
+node floorplan/serve.mjs --engine opencode
+```
+
+Use `--model <provider/model>` to pick a different model.
 
 ### pi
 
@@ -80,7 +125,7 @@ The first command adds this repository as a plugin source. The second installs F
 
 ## Make your first map
 
-1. **Open your project.** In the Claude desktop app's Code tab, choose your project's folder in the row under the prompt box before sending your first message. In the Codex app, open the project's folder. In a terminal, run `claude`, `codex`, `omp` or `pi` from the project folder.
+1. **Open your project.** In the Claude desktop app's Code tab, choose your project's folder in the row under the prompt box before sending your first message. In the Codex app, open the project's folder. In a terminal, run `claude`, `codex`, `omp`, `pi` or `opencode` from the project folder.
 
    If your app is split across several repos (say `web/` and `api/` side by side), open the folder that contains them all. Floorplan maps them together and connects the requests between them.
 
@@ -88,7 +133,7 @@ The first command adds this repository as a plugin source. The second installs F
 
    > Make me a floorplan of this app.
 
-   In Claude Code you can also pick **floorplan** from the **/** menu, or type `/floorplan:floorplan`. In Codex, type `$floorplan`. In omp or Pi, type `/skill:floorplan`.
+   In Claude Code you can also pick **floorplan** from the **/** menu, or type `/floorplan:floorplan`. In Codex, type `$floorplan`. In omp or Pi, type `/skill:floorplan`. In OpenCode, mention `@floorplan` in your prompt.
 
 3. **Let it work.** This is what happens:
    - A scan lists every file, import, endpoint and web request. This takes seconds and costs no tokens.
@@ -121,7 +166,7 @@ You get a **blueprint**: the same map, with every part, file, endpoint and scree
 On the map:
 - **Review** lists what the plan still has to decide, like endpoints anyone could use or open questions. **Resolve on the map** settles one: for a question, you just type your answer.
 - Switch the Ask bar to **Change** to shape the plan ("also plan out refunds"). The map redraws with what changed highlighted, and **Undo** puts it back.
-- Each part has **Build this with Claude**, **Codex**, **omp** or **Pi**, a ready request to build just that part.
+- Each part has a **Build this with** button for your agent, with a ready request to build just that part.
 
 Once the code exists, ask your agent to "map the real code now", and the blueprint becomes a normal map. See [Blueprints](how-it-works.md#blueprints) for how it works.
 
@@ -143,8 +188,8 @@ node floorplan/serve.mjs --stop
 
 ## Update the plugin
 
-For Codex, see [Update or remove it](codex.md#update-or-remove-it). For omp or
-Pi, see [omp installation](#omp) or [Pi installation](#pi).
+For Codex, see [Update or remove it](codex.md#update-or-remove-it). For the
+other agents, see [omp](#omp), [Pi](#pi) or [OpenCode](#opencode).
 
 In Claude Code, plugins installed from GitHub don't update automatically unless you turn that on. To get the latest version:
 
@@ -160,7 +205,7 @@ Or turn on automatic updates: in a Claude Code session, run `/plugin`, open **Ma
 claude plugin uninstall floorplan@floorplan
 ```
 
-For Codex, see [Update or remove it](codex.md#update-or-remove-it). For omp or
-Pi, see [omp installation](#omp) or [Pi installation](#pi). Then delete the `floorplan/` folder (and, if you used
-Claude Code, the Floorplan section of `CLAUDE.local.md`) from any project you
-used it in.
+For Codex, see [Update or remove it](codex.md#update-or-remove-it). For the
+other agents, see [omp](#omp), [Pi](#pi) or [OpenCode](#opencode). Then delete
+the `floorplan/` folder (and, if you used Claude Code, the Floorplan section
+of `CLAUDE.local.md`) from any project you used it in.

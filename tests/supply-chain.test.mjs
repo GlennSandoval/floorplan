@@ -100,7 +100,7 @@ test('it runs a fixed list of programs, and never through a shell', () => {
   assert.deepEqual([...new Set(names)].sort(), ['execFileSync', 'spawn'], `child_process functions used. ${UPDATE}`);
   assert.deepEqual(find(/(?<![.\w])(exec|execSync|fork|spawnSync|execFile)\(/).map((x) => `${x.file}:${x.line} ${x.text}`), [], `other ways to start programs. ${UPDATE}`);
   assert.deepEqual(find(/shell:\s*true/).map((x) => `${x.file}:${x.line}`), [], 'never through a shell');
-  // Only installed agent CLIs or their runtimes, Node running Floorplan's scripts, git and browser openers.
+  // Only installed agent CLIs or their runtimes, SQLite, Node running Floorplan's scripts, git and browser openers.
   const ALLOWED = new Set([
     'cli.cmd',
     'process.execPath',
@@ -109,9 +109,10 @@ test('it runs a fixed list of programs, and never through a shell', () => {
     'opener[0]',
     'cmd',
   ]);
+  const serverPrograms = new Set(['selected.cli.cmd', 'sqlite']);
   const starts = find(/\b(spawn|execFileSync)\(\s*([^,]+),/).map((x) => ({ ...x, prog: x.m[2].trim() }));
   assert.ok(starts.length >= 8, 'found the calls');
-  assert.deepEqual(starts.filter((s) => !ALLOWED.has(s.prog)).map((s) => `${s.file}:${s.line} ${s.prog}`), [], `programs started. ${UPDATE}`);
+  assert.deepEqual(starts.filter((s) => !ALLOWED.has(s.prog) && !(s.file === 'assets/serve.mjs' && serverPrograms.has(s.prog))).map((s) => `${s.file}:${s.line} ${s.prog}`), [], `programs started. ${UPDATE}`);
   assert.match(read(path.join(SKILL, 'scripts', 'refresh.mjs')), /const node = process\.execPath;/);
   // the browser openers open the map's local address and nothing else
   const openers = /\? \['cmd', \['\/c', 'start', '', u\]\] : process\.platform === 'darwin' \? \['open', \[u\]\] : \['xdg-open', \[u\]\]/;

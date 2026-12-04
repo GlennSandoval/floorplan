@@ -1,6 +1,6 @@
 # Running Floorplan without an agent session
 
-Floorplan is made to run inside Claude Code, Codex, omp or Pi, with you there. It can also run on its own: in CI, in a script, or from your own tooling, with any model that can read files and return JSON. This guide covers the three things that make that work:
+Floorplan is made to run inside Claude Code, Codex, omp, Pi or OpenCode, with you there. It can also run on its own: in CI, in a script, or from your own tooling, with any model that can read files and return JSON. This guide covers the three things that make that work:
 
 - **Unattended mode**, which keeps Floorplan to its own folder and makes failures fail;
 - **`--json`**, which gives each script's result as data instead of a report;
@@ -232,7 +232,7 @@ Two `descriptions` jobs, one per worksheet, each writing its `descriptions` file
 ## What isn't covered
 
 - **Blueprints**, maps planned from a PRD, need a person to answer questions, so the workflow file doesn't make them. A refresh of an existing blueprint still works.
-- **Asking questions on the map**, requesting flows and changing a blueprint from the map need the map's server and Claude Code, Codex, omp or Pi, as usual.
+- **Asking questions on the map**, requesting flows and changing a blueprint from the map need the map's server and a supported agent CLI.
 
 ## Keeping it working
 

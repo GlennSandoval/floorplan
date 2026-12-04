@@ -2,7 +2,7 @@
 // Show the map to the user after a build or refresh. Reuses this map's server if it's running (open tabs
 // have already reloaded themselves), restarts it if serve.mjs changed, otherwise starts it in the
 // background and opens a browser tab. Prints the URL and how to stop it.
-// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex|omp|pi] [--model M] [--claude PATH] [--codex PATH] [--omp PATH] [--pi PATH]
+// usage: node open.mjs [root] [--no-open] [--port N] [--engine claude|codex|omp|pi|opencode] [--model M] [--claude PATH] [--codex PATH] [--omp PATH] [--pi PATH] [--opencode PATH]
 //                      [--editor NAME|LINK]   (the editor "Open in editor" opens, e.g. cursor or "zed://file/{path}:{line}")
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,7 +38,17 @@ if (editor?.error) { console.error(`✗ --editor ${editor.error}`); process.exit
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readState = () => { try { return readJsonFile(stateFile); } catch { return null; } };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const alive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; }
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false;
+    } catch {}
+  }
+  return true;
+};
 async function api(s, p) {
   try {
     const r = await fetch(s.url + p, { headers: { 'x-floorplan-token': s.token }, signal: AbortSignal.timeout(3000) });
@@ -90,14 +100,21 @@ let status = s?.pid && alive(s.pid) ? await api(s, '/api/status') : null;
 let restarted = false;
 const hadTabs = status?.tabs > 0;
 
-const agentOptions = ['engine', 'model', 'claude', 'codex', 'omp', 'pi'].map((k) => [
-  k, args[k] ? String(args[k]) : process.env['FLOORPLAN_' + k.toUpperCase()] ?? status?.agentOptions?.[k] ?? '',
-]);
+const agentOptions = ['engine', 'model', 'claude', 'codex', 'omp', 'pi', 'opencode'].map((k) => {
+  let value = args[k] ? String(args[k]) : process.env['FLOORPLAN_' + k.toUpperCase()] ?? status?.agentOptions?.[k] ?? '';
+  if (k === 'opencode' && value) {
+    const absolute = path.resolve(value);
+    try { value = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute)); }
+    catch { value = absolute; }
+  }
+  return [k, value];
+});
 // Older generated servers silently ignore an unknown engine and can fall back to another provider.
-// The Pi-aware server reports its profile in status, which also identifies its generated runtime.
-if (agentOptions.find(([k]) => k === 'engine')[1] === 'pi'
-    && !fs.readFileSync(serveFile, 'utf8').includes('piProfileEnv')) {
-  console.error('✗ This map was built with a server that does not support Pi. Rebuild the map with the current build.mjs, then open it again.');
+const requestedEngine = agentOptions.find(([k]) => k === 'engine')[1];
+const requiredServerCode = { pi: ['piProfileEnv', 'Pi'], opencode: ['function opencodeRun(', 'OpenCode'] };
+const required = Object.hasOwn(requiredServerCode, requestedEngine) && requiredServerCode[requestedEngine];
+if (required && !fs.readFileSync(serveFile, 'utf8').includes(required[0])) {
+  console.error(`✗ This map was built with a server that does not support ${required[1]}. Rebuild the map with the current build.mjs, then open it again.`);
   process.exit(1);
 }
 const changedAgent = status && (agentOptions.some(([k, v]) => v !== (status.agentOptions?.[k] ?? ''))
@@ -105,8 +122,36 @@ const changedAgent = status && (agentOptions.some(([k, v]) => v !== (status.agen
 const chosenEditor = editor?.template || status?.editor;
 // New server code or explicit settings require a restart; open tabs reconnect on the same address.
 if (status && (status.hash !== hash || changedAgent || chosenEditor !== status.editor)) {
-  try { process.kill(s.pid); } catch {}
-  for (let i = 0; i < 20 && alive(s.pid); i++) await sleep(150);
+  let shutdown;
+  try {
+    shutdown = await fetch(s.url + '/api/shutdown', {
+      method: 'POST', headers: { 'x-floorplan-token': s.token }, signal: AbortSignal.timeout(3000),
+    });
+  } catch {}
+  if (shutdown?.status === 404 && alive(s.pid)) {
+    // Legacy servers have no shutdown endpoint. Recheck their authenticated identity
+    // and the state file immediately before signalling the recorded process.
+    const identity = await api(s, '/api/status');
+    const current = readState();
+    let sameRoot = false;
+    try { sameRoot = fs.realpathSync(identity.root) === fs.realpathSync(root); } catch {}
+    if (Number.isInteger(s.pid) && s.pid > 0 && identity?.pid === s.pid && sameRoot
+      && identity.hash === s.hash && current?.pid === s.pid && current?.url === s.url
+      && current?.token === s.token && current?.hash === s.hash) {
+      try { process.kill(s.pid, 'SIGTERM'); } catch {}
+    } else {
+      console.error(`✗ The running map server's identity could not be verified. Stop the server at ${s.url} (PID ${s.pid}) manually, then open the map again.`);
+      process.exit(1);
+    }
+  } else if (shutdown?.status !== 204 && alive(s.pid)) {
+    console.error(`✗ The running map server could not be shut down safely. Stop the server at ${s.url} (PID ${s.pid}) manually, then open the map again.`);
+    process.exit(1);
+  }
+  for (let i = 0; i < 200 && alive(s.pid); i++) await sleep(150);
+  if (alive(s.pid)) {
+    console.error(`✗ The map server at ${s.url} (PID ${s.pid}) did not exit after shutdown. Wait for it to stop, then open the map again.`);
+    process.exit(1);
+  }
   status = null;
   restarted = true;
 }
@@ -143,6 +188,7 @@ else shown = openBrowser(s.url) ? 'opened in the browser' : 'could not open a br
 
 console.log(`FLOORPLAN  ${s.url}  (${shown})`);
 const CLI = {
+  opencode: { name: 'OpenCode', docs: 'https://opencode.ai' },
   claude: { name: 'the Claude Code CLI', docs: 'https://docs.claude.com/en/docs/claude-code' },
   codex: { name: 'Codex', docs: 'https://developers.openai.com/codex' },
   pi: { name: 'Pi', docs: 'https://pi.dev' },

@@ -103,7 +103,7 @@ Replays the one-minute tour that runs the first time you open a map. The tour do
 ### Flows
 Guided walkthroughs of the app's main jobs, like "Checkout" or "Sign up". A flow moves across the board step by step, with a narration at each stop. Use **←** / **→** or the flow bar's buttons to step through, and **Esc** to stop.
 
-**Request a new flow** lets you describe one in plain words ("how does a refund get back to the customer's card?"), and Claude or Codex traces it through the code. Flows you request are saved with the map.
+**Request a new flow** lets you describe one in plain words ("how does a refund get back to the customer's card?"), and your agent traces it through the code. Flows you request are saved with the map.
 
 If **Import older browser flows…** appears, you can import flows saved by an
 older map into this checkout. Check that they belong here: another checkout
@@ -119,10 +119,10 @@ found remain in browser storage.
 
 <img src="images/ask.png" alt="An answer board with numbered cards and a written walkthrough">
 
-Type into the Ask bar at the bottom and press **Enter**. Claude or Codex answers in a few sentences and shows an **answer board**: just the cards involved, how they connect, a short note on each, and a numbered walkthrough when the answer is a sequence. Follow-up suggestions appear under the answer. **Back to map** returns to where you were.
+Type into the Ask bar at the bottom and press **Enter**. Your agent answers in a few sentences and shows an **answer board**: just the cards involved, how they connect, a short note on each, and a numbered walkthrough when the answer is a sequence. Follow-up suggestions appear under the answer. **Back to map** returns to where you were.
 
 - **Right-click → Ask about this** on any card or line adds it to your question as context.
-- The label in the bar shows what's answering. **Claude Code** means the Claude Code CLI and **Codex** means Codex, both running on your computer and able to read your source code. **Claude** means the map was opened in the Claude app, which answers from the map alone.
+- The label in the bar shows what's answering. **Claude Code**, **Codex**, **omp**, **Pi** and **OpenCode** name the CLI running on your computer with access to your code. **Claude** means the map was opened in the Claude app, which answers from the map alone.
 - If neither is available, the bar explains what's needed. See [Troubleshooting](troubleshooting.md).
 
 ## Blueprints

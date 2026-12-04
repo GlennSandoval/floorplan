@@ -7,14 +7,15 @@ For what the plugin itself can and can't do on your computer (no hooks, MCP serv
 | Part | Where it runs | What it sends |
 |---|---|---|
 | Scan, build, updates | your computer (Node.js) | nothing |
-| Writing names and descriptions | Claude, Codex, omp or Pi, through your session | the files it reads, the same as any other task you give it |
+| Writing names and descriptions | your coding agent, through your session | the files it reads, the same as any other task you give it |
 | The map | your browser | nothing. Its layout engine and fonts are bundled into the file, so it works offline |
 | The map's server (`serve.mjs`) | your computer, listening on `127.0.0.1` only | nothing on its own |
 | Asking questions (Claude Code CLI) | a `claude -p` session on your computer, with your account | your question, and the files Claude chooses to read |
 | Asking questions (Codex) | a `codex exec` run on your computer, with your ChatGPT sign-in, not saved to your Codex history | your question, and the files Codex chooses to read |
 | Asking questions (omp) | an `omp` print-mode run on your computer, using your configured model provider, without saving a session | your question, and the files or URLs omp reads |
 | Asking questions (Pi) | a `pi` JSON-mode run on your computer, using your configured model provider, without saving a session | your question and the map and source files Pi reads |
-| Changing a blueprint from the map | the same as asking questions, with Claude Code, Codex, omp or Pi; the map's server then writes only the plan's files in `floorplan/` | your request, and the files the AI chooses to read |
+| Asking questions (OpenCode) | an `opencode run` session on your computer, archived in a private temporary database, using your configured model provider | your question, absolute project-root and map-index paths in its instructions, up to four earlier question/answer pairs (or the previous full reply and validation errors when retrying a Blueprint Change), global OpenCode instructions, and the map, source and Blueprint files OpenCode reads |
+| Changing a blueprint from the map | the same as asking questions; the server accepts changes only to the plan inputs in `floorplan/` and then regenerates map artifacts | your request, plan/architecture/PRD files the agent reads, and on a validation retry the previous full reply and validation errors |
 | Asking questions (Claude app) | your claude.ai account | the map (names, descriptions, structure), never your source code. Claude asks before publishing it there |
 | Exporting a copy | your computer: the map's server writes one HTML file | nothing. You decide who gets the file. It holds the map, plus Health or recent work only if you tick them, and never your folder path, git remotes or source code |
 | Floorplan Cloud waitlist (only if you sign up) | the map's server, to Floorplan's waitlist service | the email you typed or chose, and "just me" or "with my team". See [below](#floorplan-cloud-waitlist) |
@@ -32,7 +33,30 @@ The layout engine ([elkjs](https://github.com/kieler/elkjs) 0.9.3, EPL-2.0) and 
 - With Codex, questions run in Codex's **read-only** sandbox: it can read and search, but not write files.
 - With Pi, questions use only read, grep and ls. Pi starts outside the project to avoid project-local startup migrations; the server disables extensions, MCP, skills, prompt templates, context files and project-local configuration. This is not an OS sandbox: the tools can read files the user can access.
 - With omp, questions use only the read, grep and glob tools, with extensions, MCP, skills, rules and context files disabled. This is not an OS sandbox: reads can access files and URLs available to the user.
-- On a blueprint (a map planned from a PRD), **Change** requests run the same read-only way. The agent replies with the updated plan, and the server itself writes only `floorplan/plan.json`, `floorplan/architecture.json` and `floorplan/recent-work.json`, after checking them, keeping the old copies for Undo.
+- With OpenCode, questions use a private server configured to disable saved
+  automations, allow only reads, and deny shell commands, edits, searches, MCP
+  servers, skills and optional plugins. Floorplan blocks discovered dotenv
+  hard-link and symlink aliases, links outside the scanned project and symlinked
+  directories. Files with hard links outside the checkout are also denied because
+  their source paths cannot be classified safely; this can limit access to
+  hard-linked dependencies. If an alias is named `AGENTS.md` or `CLAUDE.md`,
+  it also blocks reads in that directory so
+  OpenCode cannot auto-load the aliased file as instructions. **Higher-priority
+  OpenCode configuration or Console policies can override these restrictions**,
+  including the shell and edit denials. Review those settings before using Ask.
+  This is not an OS sandbox; OpenCode runs with your user's permissions.
+  Ask requires the SQLite CLI to create a private temporary snapshot of
+  OpenCode's database with automations and existing sessions removed, so its
+  scheduler and Console watches cannot act on the original database's work.
+  Ask uses a separate data directory to prevent importing legacy credentials.
+  If credentials are awaiting migration, open OpenCode normally first. If
+  stored OAuth or external credentials make the default provider ambiguous,
+  Ask requires an explicit `--model provider/model`. A Console OAuth connection
+  requires an OpenCode model; a Console API key can enforce policies alongside
+  another provider. A provider whose ID differs from its credential integration
+  may not be usable with Ask. OAuth refreshes in the copy do not propagate to
+  the original database, so you may need to reauthenticate.
+  **Change** requests use the same agent restrictions described above. The agent returns plan data; the server validates and saves `floorplan/plan.json`, `floorplan/architecture.json` and `floorplan/recent-work.json`, keeping the old copies for Undo. The plan/build scripts also regenerate the scan cache, graph, page and server support files.
 - It stops by itself two hours after the last tab closes, and `node floorplan/serve.mjs --stop` stops it immediately.
 
 ## Floorplan Cloud waitlist

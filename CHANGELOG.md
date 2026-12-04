@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Use Floorplan with OpenCode:** create and refresh maps, ask questions,
+  trace flows and change blueprints. Ask requires the SQLite CLI and uses a
+  private temporary database snapshot without automations. OAuth refreshes in
+  that copy do not update the original database, so reauthentication may be
+  needed. OpenCode's higher-priority configuration or Console policies can
+  override the map server's tool restrictions.
+
 - **Use Floorplan with omp:** install the Floorplan skill in omp to create and
   refresh maps, ask questions, trace flows and change blueprints. Ask uses
   omp's read-only tools; this is not an operating-system sandbox.

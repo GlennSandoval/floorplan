@@ -74,7 +74,7 @@ test('an update carries descriptions over to a renamed file', () => {
 });
 
 test('code refresh forwards explicit agent selection', () => {
-  for (const flags of [['--agent', 'omp'], ['--agent=codex']]) {
+  for (const flags of [['--agent', 'omp'], ['--agent=codex'], ['--agent', 'opencode'], ['--agent=opencode']]) {
     run('refresh.mjs', root, ...flags);
     assert.equal(readGraph(root).meta.agent, flags.at(-1).replace('--agent=', ''));
   }

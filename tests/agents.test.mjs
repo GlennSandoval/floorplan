@@ -1,4 +1,4 @@
-// Claude Code, Codex and omp: the skill notices which one is running it, and the map remembers, so its
+// The skill notices which agent is running it, and the map remembers, so its
 // Ask bar and "Fix with …" prompts name the right one. Only Claude Code gets the CLAUDE.local.md note.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,12 +33,22 @@ test('Pi is recognised by its session marker and can be selected explicitly', ()
   assert.equal(cliLabel('pi', '1.7.0'), 'Pi');
 });
 
+test('OpenCode is recognised by its session marker and can be selected explicitly', () => {
+  assert.equal(detectAgent({}, { OPENCODE: '1' }), 'opencode');
+  assert.equal(detectAgent({}, { OPENCODE: '1', CODEX_THREAD_ID: 'abc', CLAUDECODE: '1' }), 'opencode');
+  assert.equal(detectAgent({}, { OPENCODE: '' }), 'claude');
+  assert.equal(detectAgent({ agent: 'OPENCODE' }, {}), 'opencode');
+  assert.equal(detectAgent({}, { OPENCODE: '1', FLOORPLAN_UNATTENDED: '1' }), 'none');
+});
+
 test('--agent and FLOORPLAN_AGENT override the guess, and nonsense is ignored', () => {
   assert.equal(detectAgent({ agent: 'codex' }, {}), 'codex');
   assert.equal(detectAgent({ agent: 'Claude' }, { CODEX_THREAD_ID: 'abc' }), 'claude');
   assert.equal(detectAgent({}, { FLOORPLAN_AGENT: 'codex' }), 'codex');
   assert.equal(detectAgent({ agent: 'OMP' }, { CODEX_THREAD_ID: 'abc' }), 'omp');
   assert.equal(detectAgent({}, { FLOORPLAN_AGENT: 'omp' }), 'omp');
+  assert.equal(detectAgent({ agent: 'opencode' }, { CODEX_THREAD_ID: 'abc' }), 'opencode');
+  assert.equal(detectAgent({}, { FLOORPLAN_AGENT: 'opencode' }), 'opencode');
   assert.equal(detectAgent({}, { OMPCODE: '1', FLOORPLAN_UNATTENDED: '1' }), 'none');
   assert.equal(detectAgent({ agent: 'omp' }, { FLOORPLAN_UNATTENDED: '1' }), 'omp');
   assert.equal(detectAgent({ agent: 'codex' }, { OMPCODE: '1' }), 'codex');
@@ -56,7 +66,7 @@ test('a map built under Codex records it, and leaves the project notes alone', (
     assert.ok(!fs.existsSync(path.join(root, 'AGENTS.md')), 'no AGENTS.md');
   } finally { cleanup(root); }
 });
-for (const [id, name] of [['omp', 'omp'], ['pi', 'Pi']]) test(`a map built under ${name} records it, and leaves the project notes alone`, () => {
+for (const [id, name] of [['omp', 'omp'], ['pi', 'Pi'], ['opencode', 'OpenCode']]) test(`a map built under ${name} records it, and leaves the project notes alone`, () => {
   const root = shopApp();
   try {
     run('scan.mjs', root);
@@ -132,4 +142,6 @@ test("open.mjs names the program that answers questions, even when another one a
   assert.equal(cliLabel('omp', 'othertool v1.2.0'), 'othertool, found as the omp command');
   // text that isn't a program and its version leaves the usual name
   assert.equal(cliLabel('claude', 'unknown'), 'the Claude Code CLI');
+  assert.equal(cliLabel('opencode', 'opencode v2.4.3'), 'OpenCode');
+  assert.equal(cliLabel('opencode', 'othertool v1.2.0'), 'othertool, found as the opencode command');
 });

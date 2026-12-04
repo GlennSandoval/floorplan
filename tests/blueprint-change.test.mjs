@@ -5,11 +5,12 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { REPO, makeProject, shopApp, run, readGraph, readJson, writeJson, routeKeys, cleanup } from './helpers.mjs';
 
 const FIXTURE = path.join(REPO, 'tests', 'fixtures', 'blueprint');
 const FAKE = path.join(REPO, 'tests', 'fixtures', 'fake-cli', 'fake-claude.mjs');
+const hasSqlite = (() => { try { execFileSync('sqlite3', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const servers = [], roots = [];
 after(async () => {
   await Promise.all(servers.filter((s) => s.exitCode === null).map((s) => new Promise((resolve) => { s.once('exit', resolve); s.kill(); })));
@@ -37,10 +38,13 @@ async function served(replies, root, engine = 'claude') {
     if (process.platform === 'win32') { fs.copyFileSync(process.execPath, rg); fs.chmodSync(rg, 0o666); }
     else fs.symlinkSync(process.execPath, rg);
   }
-  if (engine === 'omp' || engine === 'pi') fs.writeFileSync(jsonCli, `
+  const fakeDb = path.join(root, 'fake-opencode.db');
+  if (engine === 'opencode') execFileSync('sqlite3', [fakeDb, 'CREATE TABLE automation(id TEXT);']);
+  if (['omp', 'pi', 'opencode'].includes(engine)) fs.writeFileSync(jsonCli, `
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('1.7.0'); process.exit(0); }
+if (args[0] === '--version') { console.log(process.env.FLOORPLAN_ENGINE === 'opencode' ? 'opencode v2.4.4' : '1.7.0'); process.exit(0); }
+if (args[0] === 'debug') { console.log(process.env.FAKE_DB); process.exit(0); }
 let input = '';
 process.stdin.on('data', d => { input += d; });
 process.stdin.on('end', () => {
@@ -49,7 +53,10 @@ process.stdin.on('end', () => {
   fs.appendFileSync(log, JSON.stringify({ args, input, cwd: process.cwd() }) + '\\n');
   const replies = JSON.parse(fs.readFileSync(process.env.FAKE_CHANGES, 'utf8'));
   const text = JSON.stringify(replies[Math.min(n, replies.length - 1)]);
-  const bytes = Buffer.from(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } }) + '\\n');
+  const event = args[0] === 'run'
+    ? { type: 'text', sessionID: 'ses_opencode', part: { messageID: 'msg_1', type: 'text', text } }
+    : { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } };
+  const bytes = Buffer.from(JSON.stringify(event) + '\\n');
   const target = bytes.indexOf(Buffer.from('owner’s card'));
   const split = target < 0 ? bytes.findIndex((b) => b >= 0xc0) : target + Buffer.byteLength('owner');
   if (split < 0) process.stdout.end(bytes);
@@ -61,7 +68,7 @@ process.stdin.on('end', () => {
 `);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const server = spawn(process.execPath, [path.join(root, 'floorplan', 'serve.mjs'), '--port', String(port), '--no-open'], {
-    cwd: root, env: { ...process.env, OMPCODE: '', FLOORPLAN_AGENT: 'claude', FLOORPLAN_NO_PROMPTS: '1', FLOORPLAN_ENGINE: engine, FLOORPLAN_CLAUDE: FAKE, FLOORPLAN_OMP: jsonCli, FLOORPLAN_PI: jsonCli, PI_CODING_AGENT_DIR: piAgent, FAKE_LOG: log, FAKE_CHANGES: changes }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env: { ...process.env, OMPCODE: '', FLOORPLAN_AGENT: 'claude', FLOORPLAN_NO_PROMPTS: '1', FLOORPLAN_ENGINE: engine, FLOORPLAN_CLAUDE: FAKE, FLOORPLAN_OMP: jsonCli, FLOORPLAN_PI: jsonCli, FLOORPLAN_OPENCODE: jsonCli, PI_CODING_AGENT_DIR: piAgent, FAKE_LOG: log, FAKE_DB: fakeDb, FAKE_CHANGES: changes }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   servers.push(server);
   const base = await new Promise((resolve, reject) => {
@@ -151,7 +158,7 @@ test('a plan that fails the checks goes back to the agent once, with the problem
   assert.equal(retry.args[retry.args.indexOf('--resume') + 1], 'test-session');
 });
 
-for (const engine of ['omp', 'pi']) test(`${engine} retries an invalid change envelope and saves only the validated reply`, async () => {
+for (const engine of ['omp', 'pi', 'opencode']) test(`${engine} retries an invalid change envelope and saves only the validated reply`, { skip: engine === 'opencode' && !hasSqlite }, async () => {
   const invalid = { ...withRefunds(), changes: [{ ref: 'x', change: 'unexpected', note: 'bad' }] };
   const s = await served([invalid, withRefunds()], undefined, engine);
   const events = await s.change('also plan out refunds');
@@ -159,11 +166,11 @@ for (const engine of ['omp', 'pi']) test(`${engine} retries an invalid change en
   assert.ok(routeKeys(readGraph(s.root)).includes('POST /api/refunds'));
   assert.equal(readJson(path.join(s.root, 'floorplan', 'plan.json')).files.find((f) => f.path === 'api/src/routes/refunds.ts').description, 'Refunds a cancelled walk to the owner’s card.');
   const [first, retry] = s.calls();
-  assert.ok(first.input.includes(engine === 'pi' ? JSON.stringify(path.join(fs.realpathSync(s.root), 'floorplan', '.cache', 'pi-map.jsonl')) : 'floorplan/graph.json'));
-  if (engine === 'pi') {
-    assert.notEqual(fs.realpathSync(first.cwd), fs.realpathSync(s.root));
+  assert.ok(first.input.includes(engine === 'omp' ? 'floorplan/graph.json' : JSON.stringify(path.join(fs.realpathSync(s.root), 'floorplan', '.cache', 'map.jsonl'))));
+  if (engine !== 'omp') {
     assert.ok(first.input.includes(path.join(fs.realpathSync(s.root), 'floorplan', 'plan.json')));
   }
+  if (engine === 'pi') assert.notEqual(fs.realpathSync(first.cwd), fs.realpathSync(s.root));
   assert.doesNotMatch(first.input, /node floorplan\/query\.mjs/);
   assert.match(retry.input, /response\.changes\[0\]\.change must be one of/);
   assert.match(retry.input, /Earlier in this conversation:/);
@@ -190,7 +197,7 @@ test('Pi receives literal blueprint and map paths containing replacement metacha
   const events = await s.change('also plan out refunds');
   assert.equal(pick(events, 'answer')[0].title, 'Planned out refunds');
   const [call] = s.calls();
-  assert.ok(call.input.includes(JSON.stringify(path.join(fs.realpathSync(root), 'floorplan', '.cache', 'pi-map.jsonl'))));
+  assert.ok(call.input.includes(JSON.stringify(path.join(fs.realpathSync(root), 'floorplan', '.cache', 'map.jsonl'))));
   assert.ok(call.input.includes(path.join(fs.realpathSync(root), 'floorplan', 'plan.json')));
 });
 

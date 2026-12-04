@@ -6,6 +6,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
@@ -30,6 +31,16 @@ function built(editor) {
   run('scan.mjs', root);
   run('build.mjs', root, '--no-claude-md', '--agent', 'claude');
   return root;
+}
+
+// Discovery only checks for an executable; these tests never invoke SQLite.
+function sqlitePath(root) {
+  const bin = path.join(root, 'fixture-bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const sqlite = path.join(bin, process.platform === 'win32' ? 'sqlite3.exe' : 'sqlite3');
+  if (process.platform === 'win32') fs.copyFileSync(process.execPath, sqlite);
+  else fs.writeFileSync(sqlite, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  return `${bin}${path.delimiter}${process.env.PATH || ''}`;
 }
 
 const START = '// ---------- editor links ----------';
@@ -229,6 +240,123 @@ test('open.mjs can recover a running map server with a missing omp CLI', () => {
   }
 });
 
+test('open.mjs can recover a running map server with a missing opencode CLI', () => {
+  const root = built(undefined);
+  const missing = path.join(root, 'no-such-opencode');
+  const cli = path.join(root, 'opencode.mjs');
+  fs.writeFileSync(cli, 'console.log("opencode v2.4.4");\n');
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (...args) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', ...args,
+  ], {
+    encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, PATH: sqlitePath(root), FLOORPLAN_ENGINE: undefined, FLOORPLAN_OPENCODE: undefined, FLOORPLAN_UNATTENDED: '' },
+  });
+  try {
+    assert.match(open('--engine', 'opencode', '--opencode', missing), /ASK  needs OpenCode, which was not found;/);
+    const before = readJson(state);
+    assert.match(open('--engine', 'opencode', '--opencode', cli), /ASK  works: questions run through OpenCode \(opencode v2\.4\.4\)/);
+    const after = readJson(state);
+    assert.notEqual(after.pid, before.pid);
+    assert.equal(after.url, before.url);
+    assert.match(open('--engine', 'opencode', '--opencode', cli), /ASK  works: questions run through OpenCode/);
+    assert.equal(readJson(state).pid, after.pid, 'unchanged options reuse the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs resolves relative OpenCode overrides against the invoking directory', () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const firstDir = path.join(root, 'shop-api'), secondDir = path.join(root, 'shop-web');
+  for (const dir of [firstDir, secondDir]) fs.writeFileSync(path.join(dir, 'opencode.mjs'), 'console.log("opencode v2.4.4");\n');
+  const env = { ...process.env, PATH: sqlitePath(root), FLOORPLAN_UNATTENDED: '', FLOORPLAN_ENGINE: '', FLOORPLAN_OPENCODE: '' };
+  const open = (cwd, cli) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'opencode', '--opencode', cli,
+  ], { cwd, encoding: 'utf8', stdio: 'pipe', env });
+  try {
+    assert.match(open(firstDir, './opencode.mjs'), /ASK  works: questions run through OpenCode/);
+    const first = readJson(state);
+    assert.match(open(secondDir, './opencode.mjs'), /ASK  works: questions run through OpenCode/);
+    const second = readJson(state);
+    assert.notEqual(second.pid, first.pid, 'the same relative path names a different executable');
+    open(firstDir, path.join(secondDir, 'opencode.mjs'));
+    assert.equal(readJson(state).pid, second.pid, 'the equivalent absolute override reuses the server');
+  } finally {
+    if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs preserves a retargeted OpenCode override symlink across restarts', { skip: process.platform === 'win32' }, () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const oldCli = path.join(root, 'old-opencode.mjs');
+  const newCli = path.join(root, 'new-opencode.mjs');
+  const link = path.join(root, 'opencode-current.mjs');
+  fs.writeFileSync(oldCli, 'console.log("opencode v2.4.4");\n');
+  fs.writeFileSync(newCli, 'console.log("opencode v2.4.5");\n');
+  fs.symlinkSync(path.basename(oldCli), link);
+  const env = { ...process.env, PATH: sqlitePath(root), FLOORPLAN_ENGINE: undefined, FLOORPLAN_OPENCODE: undefined, FLOORPLAN_UNATTENDED: '' };
+  const open = (...args) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--engine', 'opencode', '--opencode', link, ...args,
+  ], { encoding: 'utf8', stdio: 'pipe', env });
+  const reopen = (...args) => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', ...args,
+  ], { encoding: 'utf8', stdio: 'pipe', env });
+  try {
+    assert.match(open(), /OpenCode \(opencode v2\.4\.4\)/);
+    const first = readJson(state);
+    fs.unlinkSync(link);
+    fs.symlinkSync(path.basename(newCli), link);
+    fs.unlinkSync(oldCli);
+    assert.match(reopen('--model', 'example/model'), /OpenCode \(opencode v2\.4\.5\)/);
+    assert.notEqual(readJson(state).pid, first.pid);
+  } finally {
+    if (fs.existsSync(state)) { try { process.kill(readJson(state).pid); } catch {} }
+  }
+});
+
+test('open.mjs resolves a direct server relative OpenCode override from its launch directory', { skip: process.platform === 'win32' }, async () => {
+  const root = built(undefined);
+  const launchDir = path.join(root, 'shop-api');
+  const otherDir = path.join(root, 'shop-web');
+  const cli = path.join(launchDir, 'opencode.mjs');
+  fs.writeFileSync(cli, 'console.log("opencode v2.4.6");\n');
+  fs.writeFileSync(path.join(otherDir, 'opencode.mjs'), 'console.log("opencode v2.4.7");\n');
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const env = { ...process.env, PATH: sqlitePath(root), FLOORPLAN_ENGINE: undefined, FLOORPLAN_OPENCODE: undefined, FLOORPLAN_NO_PROMPTS: '1', FLOORPLAN_UNATTENDED: '' };
+  const server = spawn(process.execPath, [path.join(root, 'floorplan', 'serve.mjs'), '--no-open', '--port', String(20000 + Math.floor(Math.random() * 20000)), '--engine', 'opencode', '--opencode', './opencode.mjs'], {
+    cwd: launchDir, env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  servers.push(server);
+  let output = '';
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`direct server did not start: ${output}`)), 15000);
+      server.stdout.on('data', (chunk) => {
+        output += chunk;
+        if (output.includes('Floorplan: ')) { clearTimeout(timer); resolve(); }
+      });
+      server.stderr.on('data', (chunk) => { output += chunk; });
+      server.once('error', reject);
+      server.once('exit', (code) => reject(new Error(`direct server exited (${code}): ${output}`)));
+    });
+    const recorded = readJson(state);
+    const status = await (await fetch(recorded.url + '/api/status', { headers: { 'x-floorplan-token': recorded.token } })).json();
+    assert.equal(status.agentOptions.opencode, path.join(fs.realpathSync(launchDir), 'opencode.mjs'));
+    const result = await command([
+      path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--model', 'example/model',
+    ], { cwd: otherDir, env });
+    assert.equal(result.code, 0, result.out);
+    assert.match(result.out, /OpenCode \(opencode v2\.4\.6\)/);
+    assert.notEqual(readJson(state).pid, recorded.pid);
+  } finally {
+    if (fs.existsSync(state)) { try { process.kill(readJson(state).pid); } catch {} }
+    if (server.exitCode === null) server.kill();
+  }
+});
+
 test('open.mjs restarts the server when the Pi profile changes', () => {
   const root = built(undefined);
   const state = path.join(root, 'floorplan', '.cache', 'server.json');
@@ -376,5 +504,185 @@ server.listen(0, '127.0.0.1', () => {
     assert.equal(readJson(state).pid, first.pid, 'legacy map server is reused when serve.mjs is unchanged');
   } finally {
     if (fs.existsSync(state)) process.kill(readJson(state).pid);
+  }
+});
+
+test('open.mjs upgrades an authenticated legacy server but refuses a mismatched identity', () => {
+  const root = built(undefined);
+  const dir = path.join(root, 'floorplan');
+  const serveFile = path.join(dir, 'serve.mjs');
+  const original = fs.readFileSync(serveFile, 'utf8');
+  const state = path.join(dir, '.cache', 'server.json');
+  const mismatch = path.join(dir, '.cache', 'mismatch');
+  fs.writeFileSync(serveFile, `import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const state = path.join(here, '.cache', 'server.json');
+const token = 'legacy-secret';
+const server = http.createServer((req, res) => {
+  if (req.headers['x-floorplan-token'] !== token) { res.writeHead(403); return res.end(); }
+  if (req.method === 'GET' && req.url === '/api/status') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ pid: fs.existsSync(path.join(here, '.cache', 'mismatch')) ? process.pid + 1 : process.pid, root: path.resolve(here, '..'), hash: 'legacy-hash', tabs: 0, editor: null, agentOptions: {} }));
+  }
+  if (req.method === 'GET' && req.url === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ cli: false, want: 'claude' }));
+  }
+  res.writeHead(404); res.end();
+});
+server.listen(0, '127.0.0.1', () => {
+  const port = server.address().port;
+  fs.mkdirSync(path.dirname(state), { recursive: true });
+  fs.writeFileSync(state, JSON.stringify({ pid: process.pid, port, url: 'http://127.0.0.1:' + port, token, hash: 'legacy-hash' }));
+});
+`);
+  const legacySource = fs.readFileSync(serveFile, 'utf8');
+  const stop = () => execFileSync(process.execPath, [serveFile, '--stop'], { encoding: 'utf8', stdio: 'pipe' });
+  const open = () => execFileSync(process.execPath, [
+    path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open',
+  ], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, FLOORPLAN_UNATTENDED: '', FLOORPLAN_ENGINE: '', PI_CODING_AGENT_DIR: '' } });
+  try {
+    open();
+    const legacy = readJson(state);
+    fs.writeFileSync(serveFile, original);
+    fs.writeFileSync(mismatch, '');
+    assert.match(fails(open), /identity could not be verified/);
+    assert.equal(readJson(state).pid, legacy.pid);
+    assert.doesNotThrow(() => process.kill(legacy.pid, 0), 'unverified process remains alive');
+    fs.unlinkSync(mismatch);
+    assert.match(open(), /^FLOORPLAN  http:\/\/127\.0\.0\.1:/m);
+    const upgraded = readJson(state);
+    assert.notEqual(upgraded.pid, legacy.pid);
+    assert.equal(upgraded.url, legacy.url, 'the upgraded server reuses the old address');
+    stop();
+    fs.writeFileSync(serveFile, legacySource);
+    open();
+    const nextLegacy = readJson(state);
+    fs.writeFileSync(serveFile, original);
+    fs.writeFileSync(mismatch, '');
+    assert.match(fails(stop), /could not be stopped/);
+    assert.doesNotThrow(() => process.kill(nextLegacy.pid, 0), 'unverified legacy server stays alive');
+    fs.unlinkSync(mismatch);
+    assert.match(stop(), /Stopped the map server/);
+    assert.throws(() => process.kill(nextLegacy.pid, 0), { code: 'ESRCH' });
+  } finally {
+    if (fs.existsSync(state)) {
+      try { process.kill(readJson(state).pid); } catch {}
+    }
+  }
+});
+
+function command(args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (data) => { out += data; });
+    child.stderr.on('data', (data) => { out += data; });
+    child.on('error', reject);
+    child.on('exit', (code) => resolve({ code, out }));
+  });
+}
+
+test('a direct server preserves an OpenCode symlink across reuse and restart', { skip: process.platform === 'win32' }, async () => {
+  const root = built(undefined);
+  const cli = path.join(root, 'opencode.mjs');
+  const link = path.join(root, 'opencode-link');
+  fs.writeFileSync(cli, 'console.log("opencode v2.4.4");\n');
+  fs.symlinkSync(cli, link);
+  const env = { ...process.env, PATH: sqlitePath(root), FLOORPLAN_ENGINE: undefined, FLOORPLAN_OPENCODE: undefined, FLOORPLAN_UNATTENDED: '', PI_CODING_AGENT_DIR: '' };
+  const started = await serve(root, ['--engine', 'opencode', '--opencode', './opencode-link'], env);
+  assert.equal(started.status.agentOptions.opencode, path.join(fs.realpathSync(root), 'opencode-link'));
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const open = (...args) => command([path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', ...args], { cwd: root, env });
+  try {
+    const first = readJson(state);
+    const reused = await open();
+    assert.equal(reused.code, 0, reused.out);
+    assert.equal(readJson(state).pid, first.pid);
+    const restarted = await open('--editor', 'zed');
+    assert.equal(restarted.code, 0, restarted.out);
+    const next = readJson(state);
+    assert.notEqual(next.pid, first.pid);
+    const status = await (await fetch(next.url + '/api/status', { headers: { 'x-floorplan-token': next.token } })).json();
+    assert.equal(status.agentOptions.opencode, path.join(fs.realpathSync(root), 'opencode-link'));
+    const again = await open('--opencode', link);
+    assert.equal(again.code, 0, again.out);
+    assert.equal(readJson(state).pid, next.pid);
+  } finally {
+    if (fs.existsSync(state)) { try { process.kill(readJson(state).pid); } catch {} }
+  }
+});
+
+test('stop treats dead state as already stopped without removing replacement state or signalling a live PID', async () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  fs.mkdirSync(path.dirname(state), { recursive: true });
+  const exited = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => exited.on('exit', resolve));
+  const replacement = { pid: process.pid, port: 1234, url: 'http://127.0.0.1:1234', token: 'replacement', hash: 'new' };
+  const server = http.createServer((req, res) => {
+    writeJson(state, replacement);
+    res.writeHead(503);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const stop = () => command([path.join(root, 'floorplan', 'serve.mjs'), '--stop']);
+  try {
+    writeJson(state, { pid: exited.pid, port: server.address().port, token: 'old', url: 'http://127.0.0.1:' + server.address().port });
+    const dead = await stop();
+    assert.equal(dead.code, 0, dead.out);
+    assert.match(dead.out, /already stopped/);
+    assert.deepEqual(readJson(state), replacement);
+    writeJson(state, { ...replacement, port: 0 });
+    const live = await stop();
+    assert.equal(live.code, 1, live.out);
+    assert.match(live.out, /could not be stopped/);
+    assert.deepEqual(readJson(state), { ...replacement, port: 0 });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('an exiting server does not remove a replacement state with the same PID', async () => {
+  const root = built(undefined);
+  const started = await serve(root);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const original = readJson(state);
+  const replacement = { ...original, token: 'replacement-token' };
+  writeJson(state, replacement);
+  const response = await fetch(original.url + '/api/shutdown', { method: 'POST', headers: { 'x-floorplan-token': original.token } });
+  assert.equal(response.status, 204);
+  const child = servers.find((server) => server.pid === original.pid);
+  if (child.exitCode === null) await new Promise((resolve) => child.once('exit', resolve));
+  assert.deepEqual(readJson(state), replacement);
+});
+
+test('open restarts a Linux server whose exited process has not been reaped', { skip: process.platform !== 'linux' }, async () => {
+  const root = built(undefined);
+  const state = path.join(root, 'floorplan', '.cache', 'server.json');
+  const wrapper = spawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    spawn(process.execPath, [process.argv[1], '--no-open'], { cwd: process.argv[2], stdio: 'ignore' });
+    process.kill(process.pid, 'SIGSTOP');
+  `, path.join(root, 'floorplan', 'serve.mjs'), root], { stdio: 'ignore' });
+  const env = { ...process.env, FLOORPLAN_UNATTENDED: '', FLOORPLAN_ENGINE: '', PI_CODING_AGENT_DIR: '' };
+  try {
+    let first;
+    for (let i = 0; i < 100; i++) {
+      if (fs.existsSync(state)) { first = readJson(state); break; }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(first, 'server started');
+    const opened = await command([path.join(SKILL, 'scripts', 'open.mjs'), root, '--no-open', '--editor', 'zed'], { env });
+    assert.equal(opened.code, 0, opened.out);
+    assert.notEqual(readJson(state).pid, first.pid);
+    assert.equal(fs.readFileSync(`/proc/${first.pid}/stat`, 'utf8').split(') ')[1][0], 'Z');
+  } finally {
+    if (fs.existsSync(state)) { try { process.kill(readJson(state).pid); } catch {} }
+    wrapper.kill('SIGCONT');
+    wrapper.kill();
   }
 });
